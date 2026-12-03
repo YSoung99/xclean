@@ -10,6 +10,7 @@
     threshold: 0.7,
     mode: "remove",
     toast: true,
+    showPreview: true,
     localFastFilter: true,
     blockAffiliateDomains: true,
   };
@@ -374,6 +375,109 @@
     return c;
   }
 
+  function isHttpUrl(url) {
+    return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+  }
+
+  function extractPreviewMeta(el, desc) {
+    let avatar = "";
+    for (const img of el.querySelectorAll('[data-testid="Tweet-User-Avatar"] img')) {
+      if (isOurs(img)) continue;
+      const src = (img.currentSrc || img.src || img.getAttribute("src") || "").trim();
+      if (isHttpUrl(src) && !/\/emoji\//i.test(src)) {
+        avatar = src;
+        break;
+      }
+    }
+
+    const nameEl = el.querySelector('[data-testid="User-Name"]');
+    const authorName = desc?.author_name || (nameEl?.innerText || "").split("\n")[0]?.trim().slice(0, 80) || "";
+    const tweetText = (el.querySelector('[data-testid="tweetText"]')?.innerText || "").replace(/\s+/g, " ").trim();
+    const cardText = (el.querySelector('[data-testid="card.wrapper"]')?.innerText || "").replace(/\s+/g, " ").trim();
+    const rawText = desc?.text || tweetText || desc?.card_text || cardText || "";
+    const text = rawText.replace(/\s+/g, " ").trim().slice(0, 140);
+
+    const images = [];
+    const pushImg = (rawSrc) => {
+      if (images.length >= 4) return;
+      const src = (rawSrc || "").trim();
+      if (!isHttpUrl(src)) return;
+      if (/\/emoji\//i.test(src) || /^data:image\/svg/i.test(src)) return;
+      if (!images.includes(src)) images.push(src);
+    };
+
+    const mediaSelectors = [
+      '[data-testid="tweetPhoto"] img',
+      '[data-testid="videoComponent"] img',
+      '[data-testid="previewInterstitial"] img',
+      '[data-testid="card.wrapper"] img',
+    ];
+    for (const sel of mediaSelectors) {
+      for (const img of el.querySelectorAll(sel)) {
+        if (isOurs(img) || img.closest?.('[data-testid="Tweet-User-Avatar"]')) continue;
+        pushImg(img.currentSrc || img.src || img.getAttribute("src"));
+      }
+    }
+    for (const video of el.querySelectorAll("video[poster]")) {
+      if (isOurs(video)) continue;
+      pushImg(video.getAttribute("poster"));
+    }
+
+    return { avatar, authorName, text, images };
+  }
+
+  function showHoverPreview(src, anchorEl) {
+    if (!isHttpUrl(src) || !anchorEl?.isConnected) return;
+    let host = document.getElementById("xclean-hover-preview");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "xclean-hover-preview";
+      host.setAttribute(OWN_ATTR, "");
+      Object.assign(host.style, {
+        position: "fixed",
+        zIndex: "2147483647",
+        pointerEvents: "none",
+        padding: "6px",
+        borderRadius: "12px",
+        background: "#16181c",
+        border: "1px solid #2f3336",
+        boxShadow: "0 14px 36px rgba(0, 0, 0, 0.55)",
+        display: "none",
+      });
+      const img = document.createElement("img");
+      img.alt = "";
+      Object.assign(img.style, {
+        display: "block",
+        maxWidth: "240px",
+        maxHeight: "240px",
+        borderRadius: "8px",
+        objectFit: "contain",
+      });
+      host.appendChild(img);
+      document.documentElement.appendChild(host);
+    }
+    const img = host.querySelector("img");
+    if (img) img.src = src;
+
+    host.style.visibility = "hidden";
+    host.style.display = "block";
+    const r = anchorEl.getBoundingClientRect();
+    const previewW = host.offsetWidth || 220;
+    const previewH = host.offsetHeight || 220;
+    const left = Math.max(8, Math.min(window.innerWidth - previewW - 8, r.left));
+    const aboveTop = r.top - previewH - 8;
+    const top =
+      aboveTop >= 8 ? aboveTop : Math.max(8, Math.min(window.innerHeight - previewH - 8, r.bottom + 8));
+    host.style.left = `${Math.round(left)}px`;
+    host.style.top = `${Math.round(top)}px`;
+    host.style.visibility = "visible";
+  }
+
+  function hideHoverPreview() {
+    const host = document.getElementById("xclean-hover-preview");
+    if (host) host.style.display = "none";
+  }
+
   // ---------- UI & feedback actions ----------
 
   function showToast(msg) {
@@ -467,6 +571,7 @@
   }
 
   function clearXUi(el) {
+    hideHoverPreview();
     el.style.outline = "";
     el.style.outlineOffset = "";
     el.style.boxShadow = "";
@@ -483,6 +588,8 @@
     pending.clear();
     clearTimeout(timer);
     timer = null;
+    hideHoverPreview();
+    document.getElementById("xclean-hover-preview")?.remove();
     document.querySelectorAll(X_SELECTOR).forEach((el) => {
       clearXUi(el);
       removeReportButton(el);
@@ -650,20 +757,22 @@
       document.querySelectorAll(X_SELECTOR).forEach((node) => {
         if (extractXHandle(node) === handle) {
           judged.add(node);
-          const nodeDesc = { author_handle: `@${handle}` };
+          const nodeDesc = describeX(node);
+          const preview = extractPreviewMeta(node, nodeDesc);
           const key = getTweetKey(node, nodeDesc);
-          setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle });
+          setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle, preview });
           if (node === el) countOnce(key, { localSaved: false });
           else if (key) countedKeys.add(key);
-          actX(node, p, nodeDesc, { forceHide, accountBlocked: true, reason, source: "local", instant: node !== el });
+          actX(node, p, nodeDesc, { forceHide, accountBlocked: true, reason, source: "local", instant: node !== el, preview });
         }
       });
     } else {
       judged.add(el);
+      const preview = extractPreviewMeta(el, desc);
       const key = getTweetKey(el, desc);
-      setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle: "" });
+      setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle: "", preview });
       countOnce(key, { localSaved: false });
-      actX(el, p, desc, { forceHide, accountBlocked: true, reason, source: "local" });
+      actX(el, p, desc, { forceHide, accountBlocked: true, reason, source: "local", preview });
     }
     showToast(`${handle ? `@${handle}` : "트윗"} 광고 등록 · 학습 반영`);
   }
@@ -678,11 +787,12 @@
     document.querySelectorAll(X_SELECTOR).forEach((node) => {
       if (extractXHandle(node) === handle) {
         judged.add(node);
-        const nodeDesc = { author_handle: `@${handle}` };
+        const nodeDesc = describeX(node);
+        const preview = extractPreviewMeta(node, nodeDesc);
         const key = getTweetKey(node, nodeDesc);
-        setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle });
+        setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle, preview });
         if (key) countedKeys.add(key);
-        actX(node, p, nodeDesc, { forceHide: true, accountBlocked: true, reason, source: "local" });
+        actX(node, p, nodeDesc, { forceHide: true, accountBlocked: true, reason, source: "local", preview });
       }
     });
     showToast(`@${handle} 계정 차단 · 학습 반영`);
@@ -806,6 +916,7 @@
       reason = "",
       source = "ai",
       instant = false,
+      preview: providedPreview = null,
     } = opts;
     const handle = (desc?.author_handle || "").replace(/^@/, "").toLowerCase() || extractXHandle(el);
     clearXUi(el);
@@ -815,12 +926,31 @@
     const reasonLabel = reason || (accountBlocked ? "차단 계정" : `AI ${pct}`);
 
     if (shouldHide) {
+      const preview = providedPreview || extractPreviewMeta(el, desc);
       const bar = buildBarContainer({
         padding: "9px 14px",
         margin: "6px 16px",
         background: palette.surface,
         border: `1px solid ${palette.border}`,
         color: palette.text,
+        flexDirection: "column",
+        alignItems: "stretch",
+        gap: "7px",
+      });
+
+      const revealOriginal = () => {
+        hideHoverPreview();
+        el.style.display = "";
+        bar.remove();
+      };
+
+      const topRow = document.createElement("div");
+      Object.assign(topRow.style, {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "10px",
+        flexWrap: "wrap",
       });
 
       const left = document.createElement("span");
@@ -834,28 +964,128 @@
       const sep1 = document.createElement("span");
       sep1.textContent = "·";
       sep1.style.color = palette.muted;
+      left.append(icon, brand, sep1);
+
+      if (preview.avatar) {
+        const av = document.createElement("img");
+        av.src = preview.avatar;
+        av.alt = "";
+        Object.assign(av.style, {
+          width: "16px",
+          height: "16px",
+          borderRadius: "50%",
+          objectFit: "cover",
+          flexShrink: "0",
+        });
+        av.addEventListener("error", () => av.remove());
+        left.appendChild(av);
+      }
+
       const target = document.createElement("strong");
       target.textContent = who;
       target.style.color = palette.text;
       target.style.fontWeight = "600";
       const reasonTone = accountBlocked ? "danger" : source === "local" ? "local" : "neutral";
       const pill = makeReasonPill(reasonLabel, reasonTone, palette);
-      left.append(icon, brand, sep1, target, pill);
+      left.append(target, pill);
 
       const right = document.createElement("span");
       Object.assign(right.style, { display: "inline-flex", alignItems: "center", gap: "6px" });
-      right.appendChild(
-        makeMiniBtn("보기", () => {
-          el.style.display = "";
-          bar.remove();
-        }, palette),
-      );
+      right.appendChild(makeMiniBtn("보기", revealOriginal, palette));
       if (handle && !accountBlocked) {
         right.appendChild(makeMiniBtn("계정 차단", () => blockAccount(handle, p, el), palette, "danger"));
       }
       right.appendChild(makeMiniBtn("광고 아님", () => ignoreHandle(handle, el), palette, "ok"));
 
-      bar.append(left, right);
+      topRow.append(left, right);
+      bar.appendChild(topRow);
+
+      if (settings.showPreview !== false && (preview.images.length > 0 || preview.text)) {
+        const previewStrip = document.createElement("div");
+        previewStrip.title = "클릭하면 원본 글 펼치기";
+        Object.assign(previewStrip.style, {
+          display: "flex",
+          alignItems: "center",
+          gap: "9px",
+          padding: "6px 8px",
+          borderRadius: "8px",
+          background: palette.dark ? "rgba(0, 0, 0, 0.38)" : "rgba(15, 20, 25, 0.04)",
+          border: `1px solid ${palette.border}`,
+          cursor: "pointer",
+        });
+        previewStrip.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          revealOriginal();
+        });
+
+        if (preview.images.length > 0) {
+          const thumbs = document.createElement("span");
+          Object.assign(thumbs.style, { display: "inline-flex", alignItems: "center", gap: "5px", flexShrink: "0" });
+          const shownImages = preview.images.slice(0, 2);
+          for (const src of shownImages) {
+            const thumb = document.createElement("img");
+            thumb.setAttribute("data-xclean-preview-img", "");
+            thumb.src = src;
+            thumb.alt = "";
+            thumb.loading = "lazy";
+            Object.assign(thumb.style, {
+              width: "42px",
+              height: "42px",
+              borderRadius: "7px",
+              objectFit: "cover",
+              border: `1px solid ${palette.border}`,
+              flexShrink: "0",
+              opacity: "0.9",
+              transition: "opacity 0.15s, transform 0.15s",
+            });
+            thumb.addEventListener("mouseenter", () => {
+              thumb.style.opacity = "1";
+              thumb.style.transform = "scale(1.04)";
+              showHoverPreview(src, thumb);
+            });
+            thumb.addEventListener("mouseleave", () => {
+              thumb.style.opacity = "0.9";
+              thumb.style.transform = "scale(1)";
+              hideHoverPreview();
+            });
+            thumb.addEventListener("error", () => thumb.remove());
+            thumbs.appendChild(thumb);
+          }
+          if (preview.images.length > 2) {
+            const more = document.createElement("span");
+            more.textContent = `+${preview.images.length - 2}`;
+            Object.assign(more.style, {
+              padding: "2px 6px",
+              borderRadius: "9999px",
+              background: palette.btnBg,
+              border: `1px solid ${palette.border}`,
+              color: palette.muted,
+              fontSize: "10.5px",
+              fontWeight: "600",
+            });
+            thumbs.appendChild(more);
+          }
+          previewStrip.appendChild(thumbs);
+        }
+
+        const excerpt = document.createElement("span");
+        excerpt.textContent = preview.text || `이미지 ${preview.images.length}장`;
+        Object.assign(excerpt.style, {
+          display: "-webkit-box",
+          WebkitLineClamp: "2",
+          WebkitBoxOrient: "vertical",
+          overflow: "hidden",
+          fontSize: "11.5px",
+          lineHeight: "1.35",
+          color: palette.muted,
+          minWidth: "0",
+          flex: "1",
+        });
+        previewStrip.appendChild(excerpt);
+        bar.appendChild(previewStrip);
+      }
+
       animateHideX(el, bar, instant);
     } else {
       el.style.outline = "2px solid rgba(244, 33, 46, 0.65)";
@@ -930,7 +1160,8 @@
       if (handle && xFlagged[handle]) {
         judged.add(el);
         const info = xFlagged[handle];
-        const desc = { author_handle: `@${handle}` };
+        const desc = describeX(el);
+        const preview = extractPreviewMeta(el, desc);
         const key = getTweetKey(el, desc);
         const isNew = countOnce(key, { localSaved: true });
         actX(el, info.p ?? 1.0, desc, {
@@ -939,6 +1170,7 @@
           reason: info.reason || "차단 계정",
           source: "local",
           instant: !isNew,
+          preview,
         });
         continue;
       }
@@ -955,6 +1187,7 @@
             reason: cached.reason,
             source: cached.source,
             instant: true,
+            preview: cached.preview,
           });
         } else if (cached.action === "uncertain") {
           markUncertainX(el, cached.p, desc);
@@ -965,18 +1198,21 @@
       const localHit = checkLocalFilter(desc);
       if (localHit) {
         judged.add(el);
+        const preview = extractPreviewMeta(el, desc);
         setCachedVerdict(key, {
           action: "ad",
           p: localHit.p,
           reason: localHit.reason,
           source: "local",
           handle,
+          preview,
         });
         const isNew = countOnce(key, { localSaved: true });
         actX(el, localHit.p, desc, {
           reason: localHit.reason,
           source: "local",
           instant: !isNew,
+          preview,
         });
         continue;
       }
@@ -1025,8 +1261,9 @@
 
         if (p >= settings.threshold) {
           const reason = `AI ${(p * 100).toFixed(0)}%`;
-          setCachedVerdict(key, { action: "ad", p, reason, source: "ai", handle });
-          if (actX(el, p, desc, { reason, source: "ai" })) {
+          const preview = extractPreviewMeta(el, desc);
+          setCachedVerdict(key, { action: "ad", p, reason, source: "ai", handle, preview });
+          if (actX(el, p, desc, { reason, source: "ai", preview })) {
             if (!key || !countedKeys.has(key)) {
               if (key) countedKeys.add(key);
               newHits += 1;
@@ -1082,6 +1319,7 @@
     addEventListener(
       "scroll",
       () => {
+        hideHoverPreview();
         if (!settings.enabled) return;
         clearTimeout(scrollT);
         scrollT = setTimeout(() => scan(document.body), 400);
@@ -1113,7 +1351,8 @@
         Boolean(changes.localFastFilter) ||
         Boolean(changes.blockAffiliateDomains) ||
         Boolean(changes.mode) ||
-        Boolean(changes.threshold);
+        Boolean(changes.threshold) ||
+        Boolean(changes.showPreview);
       if (needsRescan) {
         if (changes.localFastFilter || changes.blockAffiliateDomains) {
           purgeCacheBy((entry) => entry.source === "local");

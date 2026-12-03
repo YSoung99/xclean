@@ -9,6 +9,7 @@ const DEFAULTS = {
   threshold: 0.7,
   mode: "remove",
   toast: true,
+  showPreview: true,
   localFastFilter: true,
   blockAffiliateDomains: true,
   animate: true,
@@ -398,6 +399,7 @@ async function init() {
   $("localFastFilter").checked = s.localFastFilter !== false;
   $("blockAffiliateDomains").checked = s.blockAffiliateDomains !== false;
   $("toast").checked = s.toast !== false;
+  $("showPreview").checked = s.showPreview !== false;
   updateGatewaySummary();
   updateStatusIndicators({ enabled: s.enabled, apiKey: s.apiKey });
 
@@ -435,6 +437,7 @@ $("blockAffiliateDomains").addEventListener("change", (e) => {
 });
 
 $("toast").addEventListener("change", (e) => chrome.storage.sync.set({ toast: e.target.checked }));
+$("showPreview").addEventListener("change", (e) => chrome.storage.sync.set({ showPreview: e.target.checked }));
 
 $("threshold").addEventListener("input", (e) => {
   updateThresholdVisual(e.target.value);
@@ -494,6 +497,7 @@ $("exportDataBtn").addEventListener("click", async () => {
     threshold: 0.7,
     mode: "remove",
     toast: true,
+    showPreview: true,
     localFastFilter: true,
     blockAffiliateDomains: true,
   });
@@ -621,6 +625,10 @@ $("applyImportBtn").addEventListener("click", async () => {
     if (typeof parsed.sync.toast === "boolean") {
       syncPatch.toast = parsed.sync.toast;
       $("toast").checked = parsed.sync.toast;
+    }
+    if (typeof parsed.sync.showPreview === "boolean") {
+      syncPatch.showPreview = parsed.sync.showPreview;
+      $("showPreview").checked = parsed.sync.showPreview;
     }
     if (typeof parsed.sync.localFastFilter === "boolean") {
       syncPatch.localFastFilter = parsed.sync.localFastFilter;

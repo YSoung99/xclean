@@ -10,6 +10,7 @@ const DEFAULTS = {
   threshold: 0.7,
   mode: "remove",
   toast: true,
+  showPreview: true,
   localFastFilter: true,
   blockAffiliateDomains: true,
   animate: true,

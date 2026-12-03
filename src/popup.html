@@ -94,13 +94,23 @@
 
       <div class="divider"></div>
 
-      <label class="toggle-row" for="toast">
-        <span class="field-label">토스트 알림</span>
-        <span class="switch switch--sm">
-          <input type="checkbox" id="toast" />
-          <span class="switch-track"></span>
-        </span>
-      </label>
+      <div class="toggle-pair">
+        <label class="toggle-row" for="toast">
+          <span class="field-label">토스트 알림</span>
+          <span class="switch switch--sm">
+            <input type="checkbox" id="toast" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+
+        <label class="toggle-row" for="showPreview" title="숨긴 글의 원본 이미지·본문 미니 미리보기 표시">
+          <span class="field-label">숨김 프리뷰</span>
+          <span class="switch switch--sm">
+            <input type="checkbox" id="showPreview" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
     </section>
 
     <details class="card collapsible-card" id="manageDetails">

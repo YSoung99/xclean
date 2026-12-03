@@ -31,8 +31,8 @@
 4. **LLM Gateway 기본 지원**:
    - 기본값은 `LLM Gateway (https://api.llmgateway.io)` + 모델 `jev-latest`.
    - `Test` 버튼은 `POST /v1/systemone` 1문항 프로브(`testConnection`)를 사용합니다.
-5. **X 가상화 타임라인 안전 숨김 + OFF 즉시 복구**:
-   - `el.remove()` 대신 `animateHideX(el, bar, instant)`로 `el.style.display = "none"` + 사유 포함 1줄 바(`XClean · @handle · 사유`)로 대체합니다.
+5. **X 가상화 타임라인 안전 숨김 + 원본 미니 프리뷰 + OFF 즉시 복구**:
+   - `el.remove()` 대신 `animateHideX(el, bar, instant)`로 `el.style.display = "none"` + `XClean · @handle · 사유` 바를 표시하며, `showPreview`가 켜져 있으면 바 하단에 **원본 이미지 썸네일(42px, 호버 시 `#xclean-hover-preview` 확대)과 2줄 본문 요약**을 Trusted Types 준수 DOM API만으로 렌더링합니다.
    - `enabled: false` 변경 시 `clearAllXCleanUi()`로 페이지 새로고침 없이 즉시 원상 복구합니다.
 6. **스토리지 루프 방지 & 비파괴적 초기화**:
    - `src/content.js`는 `chrome.storage.onChanged` 내부에서 절대 스토리지 쓰기를 호출하지 않으며, 직렬화 비교 후 실제 변경 시에만 캐시 일부를 퍼지하고 재스캔합니다.
@@ -43,7 +43,7 @@
 ## 3. 저장소 스키마
 
 - `chrome.storage.sync`:
-  - `provider`, `baseUrl`, `model`, `apiKey`, `enabled`, `threshold` (기본 `0.7`), `mode` (`"remove"` | `"highlight"`), `toast` (기본 `true`), `localFastFilter` (기본 `true`), `blockAffiliateDomains` (기본 `true`)
+  - `provider`, `baseUrl`, `model`, `apiKey`, `enabled`, `threshold` (기본 `0.7`), `mode` (`"remove"` | `"highlight"`), `toast` (기본 `true`), `showPreview` (기본 `true`), `localFastFilter` (기본 `true`), `blockAffiliateDomains` (기본 `true`)
 - `chrome.storage.local`:
   - `totalBlocked`: 누적 차단/표시 건수
   - `totalLocalSaved`: 로컬 필터/차단 계정으로 절약한 API 판정 건수

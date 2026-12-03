@@ -416,6 +416,22 @@ input[type="range"]::-webkit-slider-thumb:hover {
   margin-top: 2px;
 }
 
+.toggle-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.toggle-pair .toggle-row {
+  gap: 6px;
+}
+
+.toggle-pair .toggle-row:first-child {
+  padding-right: 10px;
+  border-right: 1px solid rgba(47, 51, 54, 0.65);
+}
+
 /* Collapsible Cards */
 .collapsible-card {
   overflow: hidden;
