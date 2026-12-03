@@ -4,25 +4,70 @@
   if (window.__xcleanLoaded) return;
   window.__xcleanLoaded = true;
 
-  const DEFAULTS = { apiKey: "", enabled: true, threshold: 0.7, mode: "remove", toast: true };
+  const DEFAULTS = {
+    apiKey: "",
+    enabled: true,
+    threshold: 0.7,
+    mode: "remove",
+    toast: true,
+    localFastFilter: true,
+    blockAffiliateDomains: true,
+  };
   const MAX_PER_BATCH = 30;
   const DEBOUNCE_MS = 600;
   const MAX_FEEDBACK = 12;
+  const MAX_CACHE = 500;
   const OWN_ATTR = "data-xclean";
   const REPORT_ATTR = "data-xclean-report";
   const X_SELECTOR = 'article[data-testid="tweet"], [data-testid="UserCell"]';
   const X_PROMO_RE = /^(ad|promoted|광고|프로모션|sponsored)$/i;
   const SVG_NS = "http://www.w3.org/2000/svg";
 
+  const RESERVED_X_PATHS = new Set([
+    "home",
+    "explore",
+    "notifications",
+    "messages",
+    "i",
+    "search",
+    "settings",
+    "compose",
+    "lists",
+    "bookmarks",
+    "communities",
+    "jobs",
+    "premium",
+    "verified-choose",
+    "grok",
+    "tos",
+    "privacy",
+    "login",
+    "logout",
+    "signup",
+    "hashtag",
+    "intent",
+    "share",
+  ]);
+
+  const AFFILIATE_DOMAIN_RE =
+    /(?:^|[\s(\["'/@.])(coupa\.ng|link\.coupang\.com|s\.click\.aliexpress\.com|a\.aliexpress\.com|amzn\.to|app\.ac)(?=$|[\s)\]/"'?,!])/i;
+  const AFFILIATE_TEXT_PATTERNS = ["쿠팡 파트너스", "쿠팡파트너스"];
+
   const settings = { ...DEFAULTS };
-  let xFlagged = {}; // handle (lowercase, no @) -> { p, forceHide }
+  let xFlagged = {}; // handle (lowercase, no @) -> { p, forceHide, reason? }
   let xIgnored = {}; // handle (lowercase, no @) -> true
+  let xCustomKeywords = []; // string[]
   let xFeedback = []; // [{ verdict: "ad"|"not_ad", author_handle, author_name, text, card_text, external_links }]
+
   let judged = new WeakSet();
   const pending = new Set();
+  const verdictCache = new Map(); // tweetKey -> { action: "ad"|"uncertain"|"ok", p, reason?, source, handle }
+  const countedKeys = new Set();
+
   let timer = null;
   let busy = false;
   let removedOnPage = 0;
+  let localSavedOnPage = 0;
   let lastError = null;
 
   // ---------- storage ----------
@@ -32,24 +77,20 @@
       const data = await chrome.storage.local.get({
         xFlaggedAccounts: {},
         xIgnoredAccounts: {},
+        xCustomKeywords: [],
         xFeedbackExamples: [],
       });
       xFlagged = data.xFlaggedAccounts || {};
       xIgnored = data.xIgnoredAccounts || {};
+      xCustomKeywords = Array.isArray(data.xCustomKeywords) ? data.xCustomKeywords : [];
       xFeedback = Array.isArray(data.xFeedbackExamples) ? data.xFeedbackExamples : [];
     } catch {
       // ignore storage errors
     }
   }
 
-  function saveXState() {
-    chrome.storage.local
-      .set({
-        xFlaggedAccounts: xFlagged,
-        xIgnoredAccounts: xIgnored,
-        xFeedbackExamples: xFeedback,
-      })
-      .catch(() => {});
+  function saveLocalKeys(patch) {
+    chrome.storage.local.set(patch).catch(() => {});
   }
 
   function recordFeedback(verdict, desc) {
@@ -68,7 +109,95 @@
     );
     xFeedback.push(entry);
     if (xFeedback.length > MAX_FEEDBACK) xFeedback = xFeedback.slice(-MAX_FEEDBACK);
-    saveXState();
+    saveLocalKeys({ xFeedbackExamples: xFeedback });
+  }
+
+  // ---------- cache, profile & local filter ----------
+
+  function getCurrentProfileHandle() {
+    try {
+      const m = location.pathname.match(
+        /^\/([A-Za-z0-9_]{1,20})(?:\/(?:with_replies|highlights|articles|media|likes)?)?\/?$/,
+      );
+      if (!m) return "";
+      const handle = m[1].toLowerCase();
+      return RESERVED_X_PATHS.has(handle) ? "" : handle;
+    } catch {
+      return "";
+    }
+  }
+
+  function getTweetKey(el, desc) {
+    const statusLink = el.querySelector('a[href*="/status/"]')?.getAttribute("href") || "";
+    const idMatch = statusLink.match(/\/status\/(\d+)/);
+    if (idMatch) return `id:${idMatch[1]}`;
+    const handle = (desc?.author_handle || "").replace(/^@/, "").toLowerCase() || extractXHandle(el);
+    const snippet = (desc?.text || "").slice(0, 80);
+    if (!handle && !snippet) return "";
+    return `u:${handle}:${snippet}`;
+  }
+
+  function setCachedVerdict(key, entry) {
+    if (!key) return;
+    if (verdictCache.has(key)) {
+      verdictCache.delete(key);
+    } else if (verdictCache.size >= MAX_CACHE) {
+      const oldest = verdictCache.keys().next().value;
+      if (oldest !== undefined) verdictCache.delete(oldest);
+    }
+    verdictCache.set(key, entry);
+  }
+
+  function purgeCacheBy(predicate) {
+    for (const [k, v] of verdictCache.entries()) {
+      if (predicate(v, k)) verdictCache.delete(k);
+    }
+  }
+
+  function countOnce(key, { localSaved = false } = {}) {
+    if (key && countedKeys.has(key)) return false;
+    if (key) countedKeys.add(key);
+    removedOnPage += 1;
+    if (localSaved) localSavedOnPage += 1;
+    chrome.runtime.sendMessage({ type: "blocked", count: 1, localSaved: localSaved ? 1 : 0 }).catch(() => {});
+    return true;
+  }
+
+  function checkLocalFilter(desc) {
+    if (!settings.localFastFilter || !desc) return null;
+    if (desc.promoted_label) {
+      return { p: 1.0, reason: `공식 ${desc.promoted_label}`, source: "local" };
+    }
+    const haystackRaw = [
+      desc.author_name,
+      desc.author_handle,
+      desc.text,
+      desc.card_text,
+      ...(desc.external_links || []),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const haystack = haystackRaw.toLowerCase();
+
+    for (const rawKw of xCustomKeywords) {
+      const kw = (rawKw || "").trim();
+      if (kw && haystack.includes(kw.toLowerCase())) {
+        return { p: 1.0, reason: `키워드: ${kw.slice(0, 24)}`, source: "local" };
+      }
+    }
+
+    if (settings.blockAffiliateDomains) {
+      const domainMatch = haystackRaw.match(AFFILIATE_DOMAIN_RE);
+      if (domainMatch) {
+        return { p: 0.96, reason: `제휴 링크 (${domainMatch[1].toLowerCase()})`, source: "local" };
+      }
+      for (const pat of AFFILIATE_TEXT_PATTERNS) {
+        if (haystack.includes(pat.toLowerCase())) {
+          return { p: 0.96, reason: `제휴 링크 (${pat})`, source: "local" };
+        }
+      }
+    }
+    return null;
   }
 
   // ---------- DOM & theme helpers ----------
@@ -183,7 +312,7 @@
     for (const a of el.querySelectorAll('a[href^="/"]')) {
       const href = a.getAttribute("href") || "";
       const m = href.match(/^\/([A-Za-z0-9_]{1,20})(?:\/)?$/);
-      if (m && !["home", "explore", "notifications", "messages", "i", "search", "settings"].includes(m[1].toLowerCase())) {
+      if (m && !RESERVED_X_PATHS.has(m[1].toLowerCase())) {
         return m[1].toLowerCase();
       }
     }
@@ -192,7 +321,7 @@
 
   function hasXPromotedLabel(el) {
     for (const span of el.querySelectorAll("span")) {
-      if (span.children.length > 0) continue;
+      if (span.children.length > 0 || isOurs(span)) continue;
       const t = (span.textContent || "").trim();
       if (t && t.length <= 16 && X_PROMO_RE.test(t)) return t;
     }
@@ -218,6 +347,7 @@
 
     const linkTexts = [];
     for (const a of el.querySelectorAll("a[href]")) {
+      if (isOurs(a)) continue;
       const href = a.getAttribute("href") || "";
       const txt = (a.innerText || "").trim();
       if (href.startsWith("http") && !/^https?:\/\/(x\.com|twitter\.com)\//i.test(href)) {
@@ -332,6 +462,10 @@
     return b;
   }
 
+  function removeReportButton(el) {
+    el.querySelectorAll(`[${REPORT_ATTR}]`).forEach((n) => n.remove());
+  }
+
   function clearXUi(el) {
     el.style.outline = "";
     el.style.outlineOffset = "";
@@ -345,7 +479,18 @@
     if (prev?.hasAttribute?.(OWN_ATTR)) prev.remove();
   }
 
-  function animateHideX(el, bar) {
+  function clearAllXCleanUi() {
+    pending.clear();
+    clearTimeout(timer);
+    timer = null;
+    document.querySelectorAll(X_SELECTOR).forEach((el) => {
+      clearXUi(el);
+      removeReportButton(el);
+    });
+    document.querySelectorAll(`[${REPORT_ATTR}]`).forEach((n) => n.remove());
+  }
+
+  function animateHideX(el, bar, instant = false) {
     const finish = () => {
       if (!el.isConnected) return;
       el.style.outline = "";
@@ -357,7 +502,7 @@
       el.style.display = "none";
       if (!bar.isConnected && el.parentElement) {
         el.parentElement.insertBefore(bar, el);
-        if (typeof bar.animate === "function") {
+        if (!instant && typeof bar.animate === "function") {
           bar.animate(
             [
               { opacity: 0, transform: "translateY(-4px)" },
@@ -369,7 +514,7 @@
       }
     };
 
-    if (document.hidden || typeof el.animate !== "function") {
+    if (instant || document.hidden || typeof el.animate !== "function") {
       finish();
       return;
     }
@@ -410,7 +555,7 @@
   }
 
   function attachReportButton(el) {
-    if (!el.isConnected || el.querySelector(`[${REPORT_ATTR}]`)) return;
+    if (!settings.enabled || !el.isConnected || el.querySelector(`[${REPORT_ATTR}]`)) return;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.setAttribute(OWN_ATTR, "");
@@ -497,34 +642,47 @@
     const handle = (desc.author_handle || "").replace(/^@/, "").toLowerCase() || extractXHandle(el);
     recordFeedback("ad", desc);
     const forceHide = settings.mode !== "highlight";
+    const reason = "신고 차단";
     if (handle) {
-      xFlagged[handle] = { p, forceHide };
+      xFlagged[handle] = { p, forceHide, reason };
       delete xIgnored[handle];
-      saveXState();
+      saveLocalKeys({ xFlaggedAccounts: xFlagged, xIgnoredAccounts: xIgnored });
       document.querySelectorAll(X_SELECTOR).forEach((node) => {
         if (extractXHandle(node) === handle) {
           judged.add(node);
-          actX(node, p, { author_handle: `@${handle}` }, { forceHide, accountBlocked: true });
+          const nodeDesc = { author_handle: `@${handle}` };
+          const key = getTweetKey(node, nodeDesc);
+          setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle });
+          if (node === el) countOnce(key, { localSaved: false });
+          else if (key) countedKeys.add(key);
+          actX(node, p, nodeDesc, { forceHide, accountBlocked: true, reason, source: "local", instant: node !== el });
         }
       });
     } else {
       judged.add(el);
-      actX(el, p, desc, { forceHide, accountBlocked: true });
+      const key = getTweetKey(el, desc);
+      setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle: "" });
+      countOnce(key, { localSaved: false });
+      actX(el, p, desc, { forceHide, accountBlocked: true, reason, source: "local" });
     }
-    removedOnPage += 1;
-    chrome.runtime.sendMessage({ type: "blocked", count: 1 }).catch(() => {});
     showToast(`${handle ? `@${handle}` : "트윗"} 광고 등록 · 학습 반영`);
   }
 
   function blockAccount(handle, p, el) {
     if (el) recordFeedback("ad", describeX(el));
     if (!handle) return;
-    xFlagged[handle] = { p, forceHide: true };
+    const reason = "계정 차단";
+    xFlagged[handle] = { p, forceHide: true, reason };
     delete xIgnored[handle];
-    saveXState();
+    saveLocalKeys({ xFlaggedAccounts: xFlagged, xIgnoredAccounts: xIgnored });
     document.querySelectorAll(X_SELECTOR).forEach((node) => {
       if (extractXHandle(node) === handle) {
-        actX(node, p, { author_handle: `@${handle}` }, { forceHide: true, accountBlocked: true });
+        judged.add(node);
+        const nodeDesc = { author_handle: `@${handle}` };
+        const key = getTweetKey(node, nodeDesc);
+        setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle });
+        if (key) countedKeys.add(key);
+        actX(node, p, nodeDesc, { forceHide: true, accountBlocked: true, reason, source: "local" });
       }
     });
     showToast(`@${handle} 계정 차단 · 학습 반영`);
@@ -537,15 +695,19 @@
     if (handle) {
       xIgnored[handle] = true;
       delete xFlagged[handle];
-      saveXState();
+      saveLocalKeys({ xFlaggedAccounts: xFlagged, xIgnoredAccounts: xIgnored });
+      purgeCacheBy((entry) => entry.handle === handle);
       document.querySelectorAll(X_SELECTOR).forEach((node) => {
         if (extractXHandle(node) === handle) {
+          judged.add(node);
           clearXUi(node);
-          attachReportButton(node);
+          removeReportButton(node);
         }
       });
-      showToast(`@${handle} 정상 계정으로 저장`);
+      showToast(`@${handle} 화이트리스트 등록`);
     } else if (elForFeedback) {
+      const key = getTweetKey(elForFeedback, describeX(elForFeedback));
+      if (key) verdictCache.delete(key);
       clearXUi(elForFeedback);
       attachReportButton(elForFeedback);
       showToast("정상 트윗으로 학습 반영");
@@ -568,6 +730,34 @@
     return bar;
   }
 
+  function makeReasonPill(text, tone, palette) {
+    const pill = document.createElement("span");
+    pill.textContent = text;
+    let bg = palette.btnBg;
+    let color = palette.muted;
+    let border = palette.border;
+    if (tone === "danger") {
+      bg = "rgba(244, 33, 46, 0.14)";
+      color = "#f4212e";
+      border = "rgba(244, 33, 46, 0.3)";
+    } else if (tone === "local") {
+      bg = "rgba(29, 155, 240, 0.14)";
+      color = "#1d9bf0";
+      border = "rgba(29, 155, 240, 0.3)";
+    }
+    Object.assign(pill.style, {
+      padding: "1px 7px",
+      borderRadius: "9999px",
+      background: bg,
+      color,
+      border: `1px solid ${border}`,
+      fontSize: "10.5px",
+      fontWeight: "600",
+      whiteSpace: "nowrap",
+    });
+    return pill;
+  }
+
   function markUncertainX(el, p, desc) {
     if (!el.isConnected) return false;
     const palette = getThemePalette();
@@ -586,7 +776,7 @@
     });
 
     const left = document.createElement("span");
-    Object.assign(left.style, { display: "inline-flex", alignItems: "center", gap: "7px", minWidth: "0" });
+    Object.assign(left.style, { display: "inline-flex", alignItems: "center", gap: "7px", minWidth: "0", flexWrap: "wrap" });
     const icon = makeSvgIcon("alert", 14, "#f59e0b");
     const tag = document.createElement("strong");
     tag.textContent = "광고 애매함";
@@ -610,12 +800,19 @@
   function actX(el, p, desc, opts = {}) {
     if (!el.isConnected) return false;
     const palette = getThemePalette();
-    const { forceHide = false, accountBlocked = false } = opts;
+    const {
+      forceHide = false,
+      accountBlocked = false,
+      reason = "",
+      source = "ai",
+      instant = false,
+    } = opts;
     const handle = (desc?.author_handle || "").replace(/^@/, "").toLowerCase() || extractXHandle(el);
     clearXUi(el);
     const pct = `${(p * 100).toFixed(0)}%`;
     const who = handle ? `@${handle}` : "광고 의심";
     const shouldHide = forceHide || settings.mode !== "highlight";
+    const reasonLabel = reason || (accountBlocked ? "차단 계정" : `AI ${pct}`);
 
     if (shouldHide) {
       const bar = buildBarContainer({
@@ -627,11 +824,12 @@
       });
 
       const left = document.createElement("span");
-      Object.assign(left.style, { display: "inline-flex", alignItems: "center", gap: "7px", minWidth: "0" });
-      const icon = makeSvgIcon("shield", 14, accountBlocked ? "#f4212e" : palette.muted);
+      Object.assign(left.style, { display: "inline-flex", alignItems: "center", gap: "7px", minWidth: "0", flexWrap: "wrap" });
+      const iconColor = accountBlocked ? "#f4212e" : source === "local" ? "#1d9bf0" : palette.muted;
+      const icon = makeSvgIcon("shield", 14, iconColor);
       const brand = document.createElement("span");
-      brand.textContent = accountBlocked ? "XClean 차단" : "XClean";
-      brand.style.color = accountBlocked ? "#f4212e" : palette.muted;
+      brand.textContent = "XClean";
+      brand.style.color = palette.muted;
       brand.style.fontWeight = "600";
       const sep1 = document.createElement("span");
       sep1.textContent = "·";
@@ -640,13 +838,9 @@
       target.textContent = who;
       target.style.color = palette.text;
       target.style.fontWeight = "600";
-      left.append(icon, brand, sep1, target);
-      if (!accountBlocked) {
-        const score = document.createElement("span");
-        score.textContent = `· ${pct}`;
-        score.style.color = palette.muted;
-        left.appendChild(score);
-      }
+      const reasonTone = accountBlocked ? "danger" : source === "local" ? "local" : "neutral";
+      const pill = makeReasonPill(reasonLabel, reasonTone, palette);
+      left.append(icon, brand, sep1, target, pill);
 
       const right = document.createElement("span");
       Object.assign(right.style, { display: "inline-flex", alignItems: "center", gap: "6px" });
@@ -662,7 +856,7 @@
       right.appendChild(makeMiniBtn("광고 아님", () => ignoreHandle(handle, el), palette, "ok"));
 
       bar.append(left, right);
-      animateHideX(el, bar);
+      animateHideX(el, bar, instant);
     } else {
       el.style.outline = "2px solid rgba(244, 33, 46, 0.65)";
       el.style.outlineOffset = "-2px";
@@ -677,10 +871,10 @@
       });
 
       const left = document.createElement("span");
-      Object.assign(left.style, { display: "inline-flex", alignItems: "center", gap: "7px", minWidth: "0" });
+      Object.assign(left.style, { display: "inline-flex", alignItems: "center", gap: "7px", minWidth: "0", flexWrap: "wrap" });
       const icon = makeSvgIcon("shield", 14, "#f4212e");
       const badge = document.createElement("span");
-      badge.textContent = accountBlocked ? "광고 계정" : `광고 의심 ${pct}`;
+      badge.textContent = accountBlocked ? "광고 계정" : reasonLabel;
       Object.assign(badge.style, {
         padding: "2px 8px",
         borderRadius: "9999px",
@@ -705,13 +899,14 @@
       bar.append(left, right);
       el.parentElement?.insertBefore(bar, el);
     }
-    console.debug("[xclean] ad", p.toFixed(2), desc);
+    console.debug("[xclean] ad", p.toFixed(2), reasonLabel, desc);
     return true;
   }
 
   // ---------- scanning & batching ----------
 
   function collectCandidates(root) {
+    if (!settings.enabled) return [];
     const scope = root.nodeType === Node.ELEMENT_NODE ? root : document.body;
     if (!scope) return [];
     const found = new Set();
@@ -722,19 +917,70 @@
 
     const toJudge = [];
     for (const el of found) {
-      if (isVisible(el)) attachReportButton(el);
-      if (!acceptable(el)) continue;
       const handle = extractXHandle(el);
       if (handle && xIgnored[handle]) {
         judged.add(el);
+        clearXUi(el);
+        removeReportButton(el);
         continue;
       }
+      if (isVisible(el)) attachReportButton(el);
+      if (!acceptable(el)) continue;
+
       if (handle && xFlagged[handle]) {
         judged.add(el);
         const info = xFlagged[handle];
-        actX(el, info.p ?? 0.9, { author_handle: `@${handle}` }, { forceHide: Boolean(info.forceHide), accountBlocked: true });
+        const desc = { author_handle: `@${handle}` };
+        const key = getTweetKey(el, desc);
+        const isNew = countOnce(key, { localSaved: true });
+        actX(el, info.p ?? 1.0, desc, {
+          forceHide: Boolean(info.forceHide),
+          accountBlocked: true,
+          reason: info.reason || "차단 계정",
+          source: "local",
+          instant: !isNew,
+        });
         continue;
       }
+
+      const desc = describeX(el);
+      const key = getTweetKey(el, desc);
+      if (key && verdictCache.has(key)) {
+        judged.add(el);
+        const cached = verdictCache.get(key);
+        verdictCache.delete(key);
+        verdictCache.set(key, cached);
+        if (cached.action === "ad") {
+          actX(el, cached.p, desc, {
+            reason: cached.reason,
+            source: cached.source,
+            instant: true,
+          });
+        } else if (cached.action === "uncertain") {
+          markUncertainX(el, cached.p, desc);
+        }
+        continue;
+      }
+
+      const localHit = checkLocalFilter(desc);
+      if (localHit) {
+        judged.add(el);
+        setCachedVerdict(key, {
+          action: "ad",
+          p: localHit.p,
+          reason: localHit.reason,
+          source: "local",
+          handle,
+        });
+        const isNew = countOnce(key, { localSaved: true });
+        actX(el, localHit.p, desc, {
+          reason: localHit.reason,
+          source: "local",
+          instant: !isNew,
+        });
+        continue;
+      }
+
       toJudge.push(el);
     }
     return toJudge;
@@ -761,32 +1007,49 @@
       const candidates = els.map(describeX);
       const page = { host: location.hostname, title: (document.title || "").slice(0, 120) };
       const res = await chrome.runtime.sendMessage({ type: "judge", page, candidates });
+      if (!settings.enabled) return;
       if (!res || res.error) {
         lastError = res?.error ?? "No response from the service worker";
         console.warn("[xclean]", lastError);
         return;
       }
       lastError = null;
-      let hits = 0;
+      let newHits = 0;
       const uncertainFloor = Math.max(0.45, settings.threshold - 0.2);
       res.probabilities.forEach((p, i) => {
+        const el = els[i];
+        const desc = candidates[i];
+        const handle = (desc?.author_handle || "").replace(/^@/, "").toLowerCase() || extractXHandle(el);
+        if (handle && xIgnored[handle]) return;
+        const key = getTweetKey(el, desc);
+
         if (p >= settings.threshold) {
-          if (actX(els[i], p, candidates[i])) hits++;
+          const reason = `AI ${(p * 100).toFixed(0)}%`;
+          setCachedVerdict(key, { action: "ad", p, reason, source: "ai", handle });
+          if (actX(el, p, desc, { reason, source: "ai" })) {
+            if (!key || !countedKeys.has(key)) {
+              if (key) countedKeys.add(key);
+              newHits += 1;
+            }
+          }
         } else if (p >= uncertainFloor) {
-          markUncertainX(els[i], p, candidates[i]);
+          setCachedVerdict(key, { action: "uncertain", p, source: "ai", handle });
+          markUncertainX(el, p, desc);
+        } else {
+          setCachedVerdict(key, { action: "ok", p, source: "ai", handle });
         }
       });
-      if (hits) {
-        removedOnPage += hits;
-        chrome.runtime.sendMessage({ type: "blocked", count: hits }).catch(() => {});
-        showToast(`XClean · 광고 ${hits}건 ${settings.mode === "highlight" ? "표시" : "숨김"} (${res.latencyMs}ms)`);
+      if (newHits > 0) {
+        removedOnPage += newHits;
+        chrome.runtime.sendMessage({ type: "blocked", count: newHits, localSaved: 0 }).catch(() => {});
+        showToast(`XClean · 광고 ${newHits}건 ${settings.mode === "highlight" ? "표시" : "숨김"} (${res.latencyMs}ms)`);
       }
     } catch (err) {
       lastError = err?.message ?? String(err);
       console.warn("[xclean]", err);
     } finally {
       busy = false;
-      if (pending.size) schedule();
+      if (pending.size && settings.enabled) schedule();
     }
   }
 
@@ -796,7 +1059,7 @@
   }
 
   function scan(root = document.body) {
-    if (!root) return;
+    if (!root || !settings.enabled) return;
     for (const el of collectCandidates(root)) pending.add(el);
     if (pending.size) schedule();
   }
@@ -813,13 +1076,18 @@
   });
 
   function start() {
-    scan(document.body);
+    if (settings.enabled) scan(document.body);
     observer.observe(document.documentElement, { childList: true, subtree: true });
     let scrollT = null;
-    addEventListener("scroll", () => {
-      clearTimeout(scrollT);
-      scrollT = setTimeout(() => scan(document.body), 400);
-    }, { passive: true });
+    addEventListener(
+      "scroll",
+      () => {
+        if (!settings.enabled) return;
+        clearTimeout(scrollT);
+        scrollT = setTimeout(() => scan(document.body), 400);
+      },
+      { passive: true },
+    );
   }
 
   Promise.all([chrome.storage.sync.get(DEFAULTS), loadXState()]).then(([s]) => {
@@ -831,21 +1099,85 @@
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === "sync") {
       for (const [k, { newValue }] of Object.entries(changes)) if (k in DEFAULTS) settings[k] = newValue;
-      if (changes.enabled?.newValue || changes.apiKey?.newValue) scan(document.body);
+      if (changes.enabled?.newValue === false) {
+        clearAllXCleanUi();
+        return;
+      }
+      if (changes.enabled?.newValue === true) {
+        judged = new WeakSet();
+        scan(document.body);
+        return;
+      }
+      const needsRescan =
+        Boolean(changes.apiKey?.newValue) ||
+        Boolean(changes.localFastFilter) ||
+        Boolean(changes.blockAffiliateDomains) ||
+        Boolean(changes.mode) ||
+        Boolean(changes.threshold);
+      if (needsRescan) {
+        if (changes.localFastFilter || changes.blockAffiliateDomains) {
+          purgeCacheBy((entry) => entry.source === "local");
+        }
+        if (changes.threshold) {
+          purgeCacheBy((entry) => entry.source === "ai");
+        }
+        judged = new WeakSet();
+        document.querySelectorAll(X_SELECTOR).forEach(clearXUi);
+        if (settings.enabled) scan(document.body);
+      }
     } else if (areaName === "local") {
-      if (changes.xFlaggedAccounts) xFlagged = changes.xFlaggedAccounts.newValue || {};
-      if (changes.xIgnoredAccounts) xIgnored = changes.xIgnoredAccounts.newValue || {};
-      if (changes.xFeedbackExamples) xFeedback = changes.xFeedbackExamples.newValue || [];
+      let rulesChanged = false;
+      if (changes.xFlaggedAccounts) {
+        const next = changes.xFlaggedAccounts.newValue || {};
+        if (JSON.stringify(next) !== JSON.stringify(xFlagged)) {
+          xFlagged = next;
+          rulesChanged = true;
+        }
+      }
+      if (changes.xIgnoredAccounts) {
+        const next = changes.xIgnoredAccounts.newValue || {};
+        if (JSON.stringify(next) !== JSON.stringify(xIgnored)) {
+          xIgnored = next;
+          rulesChanged = true;
+        }
+      }
+      if (changes.xCustomKeywords) {
+        const next = Array.isArray(changes.xCustomKeywords.newValue) ? changes.xCustomKeywords.newValue : [];
+        if (JSON.stringify(next) !== JSON.stringify(xCustomKeywords)) {
+          xCustomKeywords = next;
+          rulesChanged = true;
+        }
+      }
+      if (changes.xFeedbackExamples) {
+        xFeedback = Array.isArray(changes.xFeedbackExamples.newValue) ? changes.xFeedbackExamples.newValue : [];
+      }
+      if (rulesChanged) {
+        purgeCacheBy(
+          (entry) =>
+            entry.source === "local" ||
+            Boolean(entry.handle && (xIgnored[entry.handle] || xFlagged[entry.handle])),
+        );
+        judged = new WeakSet();
+        clearAllXCleanUi();
+        if (settings.enabled) scan(document.body);
+      }
     }
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "getStats") {
-      sendResponse({ removedOnPage, pending: pending.size, lastError });
+      sendResponse({
+        removedOnPage,
+        localSavedOnPage,
+        pending: pending.size,
+        lastError,
+        profileHandle: getCurrentProfileHandle(),
+      });
     } else if (msg?.type === "rescan") {
+      verdictCache.clear();
       judged = new WeakSet();
-      document.querySelectorAll(X_SELECTOR).forEach(clearXUi);
-      scan(document.body);
+      clearAllXCleanUi();
+      if (settings.enabled) scan(document.body);
       sendResponse({ ok: true, pending: pending.size });
     }
     return false;

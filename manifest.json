@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "XClean — AI Ad Filter for X",
   "short_name": "XClean",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Clean your X (x.com) timeline from ads, affiliate spam, and promotional accounts in real time with AI.",
   "permissions": ["storage"],
   "host_permissions": [

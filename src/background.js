@@ -10,6 +10,8 @@ const DEFAULTS = {
   threshold: 0.7,
   mode: "remove",
   toast: true,
+  localFastFilter: true,
+  blockAffiliateDomains: true,
   animate: true,
 };
 
@@ -38,9 +40,15 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => badgeCounts.delete(tabId));
 
-async function addToTotal(n) {
-  const { totalBlocked = 0 } = await chrome.storage.local.get({ totalBlocked: 0 });
-  await chrome.storage.local.set({ totalBlocked: totalBlocked + n });
+async function addToTotal(n, localSaved = 0) {
+  const { totalBlocked = 0, totalLocalSaved = 0 } = await chrome.storage.local.get({
+    totalBlocked: 0,
+    totalLocalSaved: 0,
+  });
+  await chrome.storage.local.set({
+    totalBlocked: totalBlocked + n,
+    totalLocalSaved: totalLocalSaved + localSaved,
+  });
 }
 
 const handlers = {
@@ -60,13 +68,17 @@ const handlers = {
   },
 
   async blocked(msg, sender) {
+    const count = msg.count || 0;
+    const localSaved = msg.localSaved || 0;
     const tabId = sender.tab?.id;
-    if (tabId != null) {
-      const next = (badgeCounts.get(tabId) ?? 0) + msg.count;
+    if (tabId != null && count > 0) {
+      const next = (badgeCounts.get(tabId) ?? 0) + count;
       badgeCounts.set(tabId, next);
       await setBadge(tabId, next);
     }
-    await addToTotal(msg.count);
+    if (count > 0 || localSaved > 0) {
+      await addToTotal(count, localSaved);
+    }
     return { ok: true };
   },
 

@@ -45,12 +45,14 @@
       </div>
     </section>
 
-    <section class="card feedback-strip" id="feedbackBar" aria-label="AI 학습 현황">
-      <span class="fb-item"><i class="dot dot--red"></i>광고 학습 <strong id="statAdFb">0</strong></span>
+    <section class="card feedback-strip" id="feedbackBar" aria-label="요약 현황">
+      <span class="fb-item"><i class="dot dot--blue"></i>로컬 절약 <strong id="statLocalSaved">0</strong></span>
       <span class="fb-sep">·</span>
-      <span class="fb-item"><i class="dot dot--green"></i>정상 <strong id="statOkFb">0</strong></span>
+      <span class="fb-item"><i class="dot dot--green"></i>허용 <strong id="statWhitelistCnt">0</strong></span>
       <span class="fb-sep">·</span>
-      <span class="fb-item"><i class="dot dot--blue"></i>차단 계정 <strong id="statBlockedAccounts">0</strong></span>
+      <span class="fb-item"><i class="dot dot--red"></i>차단 <strong id="statBlockedAccounts">0</strong></span>
+      <span class="fb-sep">·</span>
+      <span class="fb-item"><i class="dot dot--amber"></i>학습 <strong id="statFeedbackCnt">0</strong></span>
     </section>
 
     <section class="card settings-card">
@@ -79,6 +81,19 @@
 
       <div class="divider"></div>
 
+      <label class="toggle-row" for="localFastFilter">
+        <span class="toggle-label-stack">
+          <span class="field-label">로컬 1차 즉시 차단</span>
+          <span class="toggle-sub">Ad 라벨 · 제휴 링크 · 키워드 0ms 무료 차단</span>
+        </span>
+        <span class="switch switch--sm">
+          <input type="checkbox" id="localFastFilter" />
+          <span class="switch-track"></span>
+        </span>
+      </label>
+
+      <div class="divider"></div>
+
       <label class="toggle-row" for="toast">
         <span class="field-label">토스트 알림</span>
         <span class="switch switch--sm">
@@ -88,11 +103,122 @@
       </label>
     </section>
 
-    <details class="card gateway-card" id="gatewayDetails">
-      <summary class="gateway-summary">
+    <details class="card collapsible-card" id="manageDetails">
+      <summary class="card-summary">
+        <div class="summary-left">
+          <span class="summary-title">계정 · 키워드 관리</span>
+          <span class="summary-pill">
+            <span id="manageSummary">허용 0 · 차단 0 · 키워드 0</span>
+          </span>
+        </div>
+        <svg class="chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </summary>
+
+      <div class="manage-body">
+        <div class="manage-section">
+          <div class="manage-head">
+            <div class="manage-title-wrap">
+              <i class="dot dot--green"></i>
+              <span class="manage-title">화이트리스트</span>
+              <span class="count-tag" id="wlCount">0</span>
+            </div>
+            <button type="button" class="quick-chip-btn" id="quickWhitelistBtn" hidden></button>
+          </div>
+          <div class="inline-form">
+            <input type="text" id="whitelistInput" placeholder="@handle 입력 (절대 숨기지 않음)" autocomplete="off" spellcheck="false" />
+            <button type="button" class="btn-mini btn-mini--green" id="addWhitelistBtn">추가</button>
+          </div>
+          <div class="chip-list" id="whitelistList"></div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="manage-section">
+          <div class="manage-head">
+            <div class="manage-title-wrap">
+              <i class="dot dot--red"></i>
+              <span class="manage-title">차단 계정</span>
+              <span class="count-tag" id="blCount">0</span>
+            </div>
+          </div>
+          <div class="inline-form">
+            <input type="text" id="blocklistInput" placeholder="@handle 입력 (계정 전체 차단)" autocomplete="off" spellcheck="false" />
+            <button type="button" class="btn-mini btn-mini--red" id="addBlocklistBtn">추가</button>
+          </div>
+          <div class="chip-list" id="blocklistList"></div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="manage-section">
+          <div class="manage-head">
+            <div class="manage-title-wrap">
+              <i class="dot dot--blue"></i>
+              <span class="manage-title">차단 키워드 · 도메인</span>
+              <span class="count-tag" id="kwCount">0</span>
+            </div>
+          </div>
+          <div class="inline-form">
+            <input type="text" id="keywordInput" placeholder="예: 리딩방, 무료 전자책, t.me/" autocomplete="off" spellcheck="false" />
+            <button type="button" class="btn-mini" id="addKeywordBtn">추가</button>
+          </div>
+          <div class="chip-list" id="keywordList"></div>
+          <label class="toggle-row toggle-row--sub" for="blockAffiliateDomains">
+            <span class="toggle-sub">기본 제휴 링크 차단 (coupa.ng, amzn.to 등)</span>
+            <span class="switch switch--sm">
+              <input type="checkbox" id="blockAffiliateDomains" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="manage-section">
+          <div class="manage-head">
+            <span class="manage-title">백업 &amp; 복원</span>
+          </div>
+          <div class="backup-row">
+            <button type="button" class="btn-mini" id="exportDataBtn">JSON 내보내기</button>
+            <button type="button" class="btn-mini" id="toggleImportBtn">JSON 가져오기</button>
+          </div>
+          <div class="import-box" id="importBox" hidden>
+            <textarea id="importText" rows="4" placeholder="내보낸 XClean 백업 JSON을 붙여넣으세요 (API 키는 포함되지 않음)" spellcheck="false"></textarea>
+            <div class="import-actions">
+              <button type="button" class="btn-mini btn-mini--blue" id="applyImportBtn">가져오기 적용</button>
+              <button type="button" class="btn-mini" id="cancelImportBtn">취소</button>
+            </div>
+          </div>
+          <p class="hint" id="manageStatus"></p>
+        </div>
+      </div>
+    </details>
+
+    <details class="card collapsible-card" id="feedbackDetails">
+      <summary class="card-summary">
+        <div class="summary-left">
+          <span class="summary-title">AI 학습 피드백</span>
+          <span class="summary-pill">
+            <span id="feedbackSummary">광고 0 · 정상 0</span>
+          </span>
+        </div>
+        <svg class="chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </summary>
+
+      <div class="manage-body">
+        <div class="feedback-list" id="feedbackList"></div>
+      </div>
+    </details>
+
+    <details class="card collapsible-card" id="gatewayDetails">
+      <summary class="card-summary">
         <div class="summary-left">
           <span class="summary-title">게이트웨이 &amp; API</span>
-          <span class="gateway-pill">
+          <span class="summary-pill">
             <i class="dot" id="gatewayDot"></i>
             <span id="gatewaySummary">LLM Gateway · jev-latest</span>
           </span>
@@ -155,11 +281,11 @@
         </svg>
         <span>다시 스캔</span>
       </button>
-      <button type="button" class="btn btn-ghost" id="resetFeedback" title="저장된 피드백과 차단/무시 계정 캐시를 초기화합니다">
+      <button type="button" class="btn btn-ghost" id="resetFeedback" title="AI 학습 피드백만 초기화 (허용/차단 계정 유지)">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
           <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.67M2.5 2.5v2.75h2.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
-        <span>학습 초기화</span>
+        <span>피드백 초기화</span>
       </button>
     </section>
 
