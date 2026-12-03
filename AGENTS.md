@@ -24,7 +24,7 @@
    - 인라인 SVG 아이콘은 반드시 `document.createElementNS("http://www.w3.org/2000/svg", ...)`로 생성하고 텍스트는 `textContent`만 사용합니다.
 3. **판정 우선순위 (`collectCandidates`)**:
    1. **화이트리스트 (`xIgnoredAccounts`) 최우선**: 허용 계정은 로컬 필터·차단 목록·AI 판별에서 모두 제외하며 `광고` 신고 버튼도 붙이지 않습니다.
-   2. **수동 차단 계정 (`xFlaggedAccounts`)**: 즉시 차단/표시 (`localSaved: true`, API 호출 없음).
+   2. **수동 차단 계정 (`xFlaggedAccounts`)**: 별도 바·배지·프리뷰를 띄우지 않고 타임라인에서 완전히 숨김 (`display: none`, `localSaved: true`, API 호출 없음; 팝업의 `차단 계정`에서 관리/해제 가능).
    3. **인메모리 LRU 판정 캐시 (`verdictCache`, 최대 500건, `countedKeys` 중복 집계 방지)**: X 가상화 DOM 재사용 시 재호출 없이 즉시 복원(`instant: true`).
    4. **로컬 0ms 1차 필터 (`localFastFilter`)**: 공식 `Ad`/`Promoted`/`광고`/`프로모션`/`Sponsored` 라벨, 커스텀 키워드/도메인(`xCustomKeywords`), 기본 제휴 링크(`blockAffiliateDomains`)를 0ms 즉시 차단 (`localSaved: true`).
    5. **Jev AI 배치 판별**: 위 단계를 통과한 후보만 `MAX_PER_BATCH = 30` 단위로 요청.
@@ -32,7 +32,7 @@
    - 기본값은 `LLM Gateway (https://api.llmgateway.io)` + 모델 `jev-latest`.
    - `Test` 버튼은 `POST /v1/systemone` 1문항 프로브(`testConnection`)를 사용합니다.
 5. **X 가상화 타임라인 안전 숨김 + 원본 미니 프리뷰 + OFF 즉시 복구**:
-   - `el.remove()` 대신 `animateHideX(el, bar, instant)`로 `el.style.display = "none"` + `XClean · @handle · 사유` 바를 표시하며, `showPreview`가 켜져 있으면 바 하단에 **원본 이미지 썸네일(42px, 호버 시 `#xclean-hover-preview` 확대)과 2줄 본문 요약**을 Trusted Types 준수 DOM API만으로 렌더링합니다.
+   - `el.remove()` 대신 `animateHideX(el, bar, instant)`로 `el.style.display = "none"`을 적용합니다. 이미 차단된 계정(`accountBlocked: true`)은 바 없이 완전히 숨기고, **광고 의심** 글만 `XClean · @handle · 사유` 바와(`showPreview` ON 시) 하단 **원본 이미지 썸네일(42px, 호버 시 `#xclean-hover-preview` 확대) · 2줄 본문 요약**을 Trusted Types 준수 DOM API만으로 렌더링합니다.
    - `enabled: false` 변경 시 `clearAllXCleanUi()`로 페이지 새로고침 없이 즉시 원상 복구합니다.
 6. **스토리지 루프 방지 & 비파괴적 초기화**:
    - `src/content.js`는 `chrome.storage.onChanged` 내부에서 절대 스토리지 쓰기를 호출하지 않으며, 직렬화 비교 후 실제 변경 시에만 캐시 일부를 퍼지하고 재스캔합니다.

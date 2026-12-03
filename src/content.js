@@ -653,7 +653,7 @@
       el.style.transform = "";
       el.style.opacity = "";
       el.style.backgroundColor = "";
-      if (!bar.isConnected && el.parentElement) {
+      if (bar && !bar.isConnected && el.parentElement) {
         el.parentElement.insertBefore(bar, el);
         if (!instant && typeof bar.animate === "function") {
           bar.animate(
@@ -793,7 +793,7 @@
     const desc = describeX(el);
     const handle = (desc.author_handle || "").replace(/^@/, "").toLowerCase() || extractXHandle(el);
     recordFeedback("ad", desc);
-    const forceHide = settings.mode !== "highlight";
+    const forceHide = true;
     const reason = "신고 차단";
     if (handle) {
       xFlagged[handle] = { p, forceHide, reason };
@@ -802,26 +802,24 @@
       document.querySelectorAll(X_SELECTOR).forEach((node) => {
         if (extractXHandle(node) === handle) {
           judged.add(node);
-          const nodeDesc = describeX(node);
-          const preview = extractPreviewMeta(node, nodeDesc);
+          const nodeDesc = { author_handle: `@${handle}` };
           const key = getTweetKey(node, nodeDesc);
           if (key) revealedKeys.delete(key);
-          setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle, preview });
+          setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle });
           if (node === el) countOnce(key, { localSaved: false });
           else if (key) countedKeys.add(key);
-          actX(node, p, nodeDesc, { forceHide, accountBlocked: true, reason, source: "local", instant: node !== el, preview });
+          actX(node, p, nodeDesc, { forceHide, accountBlocked: true, reason, source: "local", instant: node !== el });
         }
       });
     } else {
       judged.add(el);
-      const preview = extractPreviewMeta(el, desc);
       const key = getTweetKey(el, desc);
       if (key) revealedKeys.delete(key);
-      setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle: "", preview });
+      setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle: "" });
       countOnce(key, { localSaved: false });
-      actX(el, p, desc, { forceHide, accountBlocked: true, reason, source: "local", preview });
+      actX(el, p, desc, { forceHide, accountBlocked: true, reason, source: "local" });
     }
-    showToast(`${handle ? `@${handle}` : "트윗"} 광고 등록 · 학습 반영`);
+    showToast(`${handle ? `@${handle}` : "트윗"} 차단 계정 등록 · 숨김 처리`);
   }
 
   function blockAccount(handle, p, el) {
@@ -834,16 +832,21 @@
     document.querySelectorAll(X_SELECTOR).forEach((node) => {
       if (extractXHandle(node) === handle) {
         judged.add(node);
-        const nodeDesc = describeX(node);
-        const preview = extractPreviewMeta(node, nodeDesc);
+        const nodeDesc = { author_handle: `@${handle}` };
         const key = getTweetKey(node, nodeDesc);
         if (key) revealedKeys.delete(key);
-        setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle, preview });
+        setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle });
         if (key) countedKeys.add(key);
-        actX(node, p, nodeDesc, { forceHide: true, accountBlocked: true, reason, source: "local", preview });
+        actX(node, p, nodeDesc, {
+          forceHide: true,
+          accountBlocked: true,
+          reason,
+          source: "local",
+          instant: settings.mode !== "highlight" || node !== el,
+        });
       }
     });
-    showToast(`@${handle} 계정 차단 · 학습 반영`);
+    showToast(`@${handle} 계정 차단 · 숨김 처리`);
   }
 
   function ignoreHandle(handle, elForFeedback) {
@@ -970,8 +973,15 @@
     clearXUi(el);
     const pct = `${(p * 100).toFixed(0)}%`;
     const who = handle ? `@${handle}` : "광고 의심";
+
+    if (accountBlocked) {
+      animateHideX(el, null, instant);
+      console.debug("[xclean] blocked-account hidden", who);
+      return true;
+    }
+
     const shouldHide = forceHide || settings.mode !== "highlight";
-    const reasonLabel = reason || (accountBlocked ? "차단 계정" : `AI ${pct}`);
+    const reasonLabel = reason || `AI ${pct}`;
 
     if (shouldHide) {
       const preview = providedPreview || extractPreviewMeta(el, desc);
@@ -1204,24 +1214,21 @@
         removeReportButton(el);
         continue;
       }
-      if (isVisible(el)) attachReportButton(el);
+      if (isVisible(el) && !(handle && xFlagged[handle])) attachReportButton(el);
       if (!acceptable(el)) continue;
 
       if (handle && xFlagged[handle]) {
         judged.add(el);
         const info = xFlagged[handle];
-        const desc = describeX(el);
+        const desc = { author_handle: `@${handle}` };
         const key = getTweetKey(el, desc);
         if (key && revealedKeys.has(key)) continue;
-        const preview = extractPreviewMeta(el, desc);
-        const isNew = countOnce(key, { localSaved: true });
+        countOnce(key, { localSaved: true });
         actX(el, info.p ?? 1.0, desc, {
-          forceHide: Boolean(info.forceHide),
+          forceHide: true,
           accountBlocked: true,
-          reason: info.reason || "차단 계정",
           source: "local",
-          instant: !isNew,
-          preview,
+          instant: true,
         });
         continue;
       }
