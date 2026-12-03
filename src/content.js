@@ -18,9 +18,12 @@
   const DEBOUNCE_MS = 600;
   const MAX_FEEDBACK = 12;
   const MAX_CACHE = 500;
+  const BURST_WINDOW_MS = 5000;
+  const BURST_LIMIT = 18;
+  const BURST_COOLDOWN_MS = 8000;
   const OWN_ATTR = "data-xclean";
   const REPORT_ATTR = "data-xclean-report";
-  const X_SELECTOR = 'article[data-testid="tweet"], [data-testid="UserCell"]';
+  const X_SELECTOR = 'article[data-testid="tweet"]';
   const X_PROMO_RE = /^(ad|promoted|광고|프로모션|sponsored)$/i;
   const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -65,12 +68,15 @@
   const verdictCache = new Map(); // tweetKey -> { action: "ad"|"uncertain"|"ok", p, reason?, source, handle }
   const countedKeys = new Set();
   const revealedKeys = new Set();
+  const silentHideTimestamps = [];
 
   let timer = null;
   let busy = false;
   let removedOnPage = 0;
   let localSavedOnPage = 0;
   let lastError = null;
+  let lastHref = location.href;
+  let burstPauseUntil = 0;
 
   // ---------- storage ----------
 
@@ -330,21 +336,42 @@
     return undefined;
   }
 
+  function isInMainFeed(el) {
+    if (!el || !el.matches?.(X_SELECTOR)) return false;
+    if (el.closest?.('[data-testid="sidebarColumn"], aside, [data-testid="UserCell"]')) return false;
+    const primary = document.querySelector('[data-testid="primaryColumn"]');
+    if (primary && !primary.contains(el)) return false;
+    return true;
+  }
+
+  function getCleanText(el, maxLen = 320) {
+    if (!el) return "";
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (parent && isOurs(parent)) continue;
+      const t = (node.nodeValue || "").trim();
+      if (t) parts.push(t);
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+  }
+
   function acceptable(el) {
-    if (!el || !el.isConnected || isOurs(el)) return false;
+    if (!el || !el.isConnected || isOurs(el) || !isInMainFeed(el)) return false;
     if (judged.has(el)) return false;
     if (!isVisible(el)) return false;
     return true;
   }
 
   function describeX(el) {
-    const isTweet = el.matches?.('article[data-testid="tweet"]');
     const handle = extractXHandle(el);
     const nameEl = el.querySelector('[data-testid="User-Name"]');
     const authorName = (nameEl?.innerText || "").split("\n")[0]?.trim().slice(0, 80) || undefined;
-    const tweetText = (el.querySelector('[data-testid="tweetText"]')?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 400);
-    const fallbackText = !tweetText ? (el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 320) : "";
-    const cardText = (el.querySelector('[data-testid="card.wrapper"]')?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 180) || undefined;
+    const tweetText = getCleanText(el.querySelector('[data-testid="tweetText"]'), 400);
+    const fallbackText = !tweetText ? getCleanText(el, 320) : "";
+    const cardText = getCleanText(el.querySelector('[data-testid="card.wrapper"]'), 180) || undefined;
     const promotedLabel = hasXPromotedLabel(el);
 
     const linkTexts = [];
@@ -363,7 +390,7 @@
     }
 
     const c = {
-      kind: isTweet ? "tweet" : "user_cell",
+      kind: "tweet",
       author_name: authorName,
       author_handle: handle ? `@${handle}` : undefined,
       promoted_label: promotedLabel,
@@ -604,6 +631,45 @@
     if (prev?.hasAttribute?.(OWN_ATTR)) prev.remove();
   }
 
+  function cleanupOrphanBars() {
+    document
+      .querySelectorAll(`[${OWN_ATTR}]:not([${REPORT_ATTR}]):not(#xclean-toast):not(#xclean-hover-preview)`)
+      .forEach((bar) => {
+        if (bar.closest?.(X_SELECTOR)) return;
+        const next = bar.nextElementSibling;
+        if (!next || !next.matches?.(X_SELECTOR)) {
+          bar.remove();
+        }
+      });
+  }
+
+  function checkRouteChange() {
+    if (location.href === lastHref) return;
+    lastHref = location.href;
+    removedOnPage = 0;
+    localSavedOnPage = 0;
+    countedKeys.clear();
+    silentHideTimestamps.length = 0;
+    burstPauseUntil = 0;
+    hideHoverPreview();
+    cleanupOrphanBars();
+    chrome.runtime.sendMessage({ type: "resetBadge" }).catch(() => {});
+  }
+
+  function recordSilentHideAndCheckBurst() {
+    const now = Date.now();
+    while (silentHideTimestamps.length && now - silentHideTimestamps[0] > BURST_WINDOW_MS) {
+      silentHideTimestamps.shift();
+    }
+    silentHideTimestamps.push(now);
+    if (silentHideTimestamps.length >= BURST_LIMIT) {
+      burstPauseUntil = now + BURST_COOLDOWN_MS;
+      showToast("연속 대량 차단 감지 · X 요청 제한 방지를 위해 잠시 대기");
+      return true;
+    }
+    return false;
+  }
+
   function clearAllXCleanUi() {
     pending.clear();
     clearTimeout(timer);
@@ -800,7 +866,7 @@
       delete xIgnored[handle];
       saveLocalKeys({ xFlaggedAccounts: xFlagged, xIgnoredAccounts: xIgnored });
       document.querySelectorAll(X_SELECTOR).forEach((node) => {
-        if (extractXHandle(node) === handle) {
+        if (isInMainFeed(node) && extractXHandle(node) === handle) {
           judged.add(node);
           const nodeDesc = { author_handle: `@${handle}` };
           const key = getTweetKey(node, nodeDesc);
@@ -830,7 +896,7 @@
     delete xIgnored[handle];
     saveLocalKeys({ xFlaggedAccounts: xFlagged, xIgnoredAccounts: xIgnored });
     document.querySelectorAll(X_SELECTOR).forEach((node) => {
-      if (extractXHandle(node) === handle) {
+      if (isInMainFeed(node) && extractXHandle(node) === handle) {
         judged.add(node);
         const nodeDesc = { author_handle: `@${handle}` };
         const key = getTweetKey(node, nodeDesc);
@@ -859,7 +925,7 @@
       saveLocalKeys({ xFlaggedAccounts: xFlagged, xIgnoredAccounts: xIgnored });
       purgeCacheBy((entry) => entry.handle === handle);
       document.querySelectorAll(X_SELECTOR).forEach((node) => {
-        if (extractXHandle(node) === handle) {
+        if (isInMainFeed(node) && extractXHandle(node) === handle) {
           judged.add(node);
           clearXUi(node);
           removeReportButton(node);
@@ -1207,6 +1273,7 @@
 
     const toJudge = [];
     for (const el of found) {
+      if (!isInMainFeed(el)) continue;
       const handle = extractXHandle(el);
       if (handle && xIgnored[handle]) {
         judged.add(el);
@@ -1214,10 +1281,12 @@
         removeReportButton(el);
         continue;
       }
-      if (isVisible(el) && !(handle && xFlagged[handle])) attachReportButton(el);
       if (!acceptable(el)) continue;
 
       if (handle && xFlagged[handle]) {
+        if (Date.now() < burstPauseUntil) {
+          continue;
+        }
         judged.add(el);
         const info = xFlagged[handle];
         const desc = { author_handle: `@${handle}` };
@@ -1230,10 +1299,12 @@
           source: "local",
           instant: true,
         });
+        recordSilentHideAndCheckBurst();
         continue;
       }
 
       const desc = describeX(el);
+      if (isVisible(el)) attachReportButton(el);
       const key = getTweetKey(el, desc);
       if (key && revealedKeys.has(key)) {
         judged.add(el);
@@ -1359,6 +1430,7 @@
 
   function scan(root = document.body) {
     if (!root || !settings.enabled) return;
+    checkRouteChange();
     for (const el of collectCandidates(root)) pending.add(el);
     if (pending.size) schedule();
   }
@@ -1367,11 +1439,15 @@
 
   const observer = new MutationObserver((mutations) => {
     if (!settings.enabled) return;
+    checkRouteChange();
+    let sawRemoval = false;
     for (const m of mutations) {
       if (m.type === "childList") {
+        if (m.removedNodes.length) sawRemoval = true;
         for (const n of m.addedNodes) if (n.nodeType === Node.ELEMENT_NODE && !isOurs(n)) scan(n);
       }
     }
+    if (sawRemoval) cleanupOrphanBars();
   });
 
   function start() {
@@ -1388,6 +1464,10 @@
       },
       { passive: true },
     );
+    addEventListener("popstate", () => {
+      checkRouteChange();
+      if (settings.enabled) scan(document.body);
+    });
   }
 
   Promise.all([chrome.storage.sync.get(DEFAULTS), loadXState()]).then(([s]) => {

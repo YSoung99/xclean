@@ -83,6 +83,15 @@ const handlers = {
     return { ok: true };
   },
 
+  async resetBadge(_msg, sender) {
+    const tabId = sender.tab?.id;
+    if (tabId != null) {
+      badgeCounts.delete(tabId);
+      await setBadge(tabId, 0);
+    }
+    return { ok: true };
+  },
+
   async testKey() {
     const { apiKey, baseUrl, model } = await getSettings();
     const t0 = performance.now();

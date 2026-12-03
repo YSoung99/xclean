@@ -11,14 +11,16 @@
 | `icons/icon.svg` | XClean 브랜드 마크 벡터 원본 (다크 스쿼클 + 화이트 `X` + X 블루 스파클). |
 | `icons/make_icons.py` | macOS PyObjC(`AppKit`) 기반 PNG 생성기 (Pillow 불필요). `icon16.png`, `icon32.png`, `icon48.png`, `icon128.png` 생성. |
 | `src/typesafe.js` | Jev (`POST /v1/systemone`, `noul` 질문) 호출 모듈. 게이트웨이 프리셋(`GATEWAY_PRESETS`), URL 정규화(`resolveSystemOneUrl`), X 전용 판별 기준(`X_AD_CRITERIA`), 피드백 예시 포함 요청 빌더(`buildRequest`), 연결 테스트(`testConnection`). |
-| `src/background.js` | MV3 서비스 워커. `chrome.storage.sync`에서 게이트웨이/모델/API 키/필터 옵션 로드, `chrome.storage.local`의 `xFeedbackExamples`를 함께 넘겨 `judgeCandidates` 호출, `totalBlocked`·`totalLocalSaved` 집계 및 X 블루(`#1d9bf0`) 탭 배지 관리. |
-| `src/content.js` | X DOM 스캐너, 0ms 로컬 필터, LRU 판정 캐시(`MAX_CACHE = 500`) 및 X-네이티브 인라인 UI. 트윗/추천 계정 추출, Trusted Types 준수 SVG/버튼 렌더링, 차단 사유 배지, OFF 즉시 복원, 실시간 스토리지 동기화. |
+| `src/background.js` | MV3 서비스 워커. `chrome.storage.sync`에서 게이트웨이/모델/API 키/필터 옵션 로드, `chrome.storage.local`의 `xFeedbackExamples`를 함께 넘겨 `judgeCandidates` 호출, `totalBlocked`·`totalLocalSaved` 집계 및 X 블루(`#1d9bf0`) 탭 배지(`resetBadge` 포함) 관리. |
+| `src/content.js` | X 메인 피드 트윗 전용 DOM 스캐너(`[data-testid="primaryColumn"] article[data-testid="tweet"]`), `TreeWalker` 기반 버튼 텍스트 오염 차단, 0ms 로컬 필터, LRU 판정 캐시, 429 방지 버스트 브레이크, 고아 바 정리, SPA 배지 리셋, X-네이티브 인라인 UI. |
 | `src/popup.html` / `popup.css` / `popup.js` | X 다크 테마 단일 스크롤 팝업 UI. 통계·절약 현황, 표시 방식/임계값/로컬 필터 토글, 접이식 **계정·키워드 관리**(화이트리스트 + 프로필 원클릭 추가, 차단 계정, 커스텀 키워드, JSON 백업/인라인 복원), **AI 학습 피드백** 개별 관리, **게이트웨이 & API** 설정. |
 | `test/live-check.mjs` | X 트윗/홍보 계정 샘플 후보(`describeX` 형식)로 실제 API 판별을 확인하는 Node 스크립트. |
 
 ## 2. 중요한 설계 원칙 (유지해야 할 규칙)
 
-1. **X 전용**: 일반 웹사이트 배너/iframe 광고 제거 기능은 의도적으로 삭제했습니다. `x.com` / `twitter.com` 외 사이트에서는 동작하지 않아야 합니다.
+1. **X 메인 피드 트윗 전용 (`isInMainFeed`)**:
+   - 일반 웹사이트 배너/iframe 광고 제거 기능은 삭제되었으며, X 내에서도 사이드바(`sidebarColumn`, `aside`)의 "팔로우 추천", 트렌드, 사용자 추천(`UserCell`)은 건드리지 않고 **메인 피드(`primaryColumn`) 안의 `article[data-testid="tweet"]`만** 검사합니다.
+   - `describeX`는 `TreeWalker`(`getCleanText`)를 사용해 XClean 자체 버튼(`광고`) 텍스트가 판별 본문에 섞이지 않도록 유지해야 합니다.
 2. **X Trusted Types CSP 준수 (`src/content.js`, `src/popup.js`)**:
    - `x.com`은 엄격한 Trusted Types 정책을 적용합니다. `src/content.js`에서는 **절대 `innerHTML`이나 `outerHTML`을 사용하지 마세요.**
    - 인라인 SVG 아이콘은 반드시 `document.createElementNS("http://www.w3.org/2000/svg", ...)`로 생성하고 텍스트는 `textContent`만 사용합니다.
