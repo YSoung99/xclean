@@ -16,6 +16,10 @@
   };
   const MAX_PER_BATCH = 30;
   const DEBOUNCE_MS = 600;
+  const FAST_DEBOUNCE_MS = 250;
+  const MUTATION_DEBOUNCE_MS = 120;
+  const ORPHAN_DEBOUNCE_MS = 150;
+  const PALETTE_TTL_MS = 3000;
   const MAX_FEEDBACK = 12;
   const MAX_CACHE = 500;
   const BURST_WINDOW_MS = 5000;
@@ -26,6 +30,9 @@
   const X_SELECTOR = 'article[data-testid="tweet"]';
   const X_PROMO_RE = /^(ad|promoted|광고|프로모션|sponsored)$/i;
   const SVG_NS = "http://www.w3.org/2000/svg";
+  const SESSION_KEY = "xcleanSessionVerdicts";
+  const MAX_SESSION_VERDICTS = 300;
+  const SESSION_SAVE_MS = 1000;
 
   const RESERVED_X_PATHS = new Set([
     "home",
@@ -66,6 +73,7 @@
   let judged = new WeakSet();
   const pending = new Set();
   const verdictCache = new Map(); // tweetKey -> { action: "ad"|"uncertain"|"ok", p, reason?, source, handle }
+  let descCache = new WeakMap(); // tweet element -> describeX() result from collectCandidates, reused by flush
   const countedKeys = new Set();
   const revealedKeys = new Set();
   const silentHideTimestamps = [];
@@ -77,6 +85,14 @@
   let lastError = null;
   let lastHref = location.href;
   let burstPauseUntil = 0;
+  let hasFlushedOnPage = false;
+  let cachedPrimaryColumn = null;
+  let paletteCache = null;
+  let paletteCachedAt = 0;
+  let sessionSaveTimer = null;
+  let mutationTimer = null;
+  let orphanTimer = null;
+  const mutationRoots = new Set();
 
   // ---------- storage ----------
 
@@ -99,6 +115,66 @@
 
   function saveLocalKeys(patch) {
     chrome.storage.local.set(patch).catch(() => {});
+  }
+
+  // Session verdict cache: AI verdicts only (local hits are 0ms anyway), compact entries
+  // without bulky preview objects, so a reload in the same browser session skips re-judging.
+  async function readSessionVerdicts() {
+    try {
+      if (!chrome.storage.session?.get) return [];
+      const data = await chrome.storage.session.get({ [SESSION_KEY]: [] });
+      return Array.isArray(data?.[SESSION_KEY]) ? data[SESSION_KEY] : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function hydrateSessionVerdicts(entries) {
+    const uncertainFloor = Math.max(0.45, settings.threshold - 0.2);
+    for (const item of entries) {
+      if (!Array.isArray(item) || typeof item[0] !== "string" || !item[1]) continue;
+      const [key, v] = item;
+      if (v.source !== "ai" || typeof v.p !== "number" || verdictCache.has(key)) continue;
+      // Re-derive the action in case the threshold changed since the verdict was stored.
+      const action = v.p >= settings.threshold ? "ad" : v.p >= uncertainFloor ? "uncertain" : "ok";
+      const reason = action === "ad" ? v.reason || `AI ${(v.p * 100).toFixed(0)}%` : undefined;
+      setCachedVerdict(
+        key,
+        { action, p: v.p, reason, source: "ai", handle: v.handle || "", fromSession: true },
+        { persist: false },
+      );
+    }
+  }
+
+  function saveSessionVerdicts() {
+    sessionSaveTimer = null;
+    try {
+      const entries = [];
+      for (const [key, v] of verdictCache) {
+        if (v.source !== "ai") continue;
+        const compact = { action: v.action, p: v.p, reason: v.reason, source: v.source, handle: v.handle };
+        for (const k of Object.keys(compact)) if (compact[k] === undefined) delete compact[k];
+        entries.push([key, compact]);
+      }
+      chrome.storage.session?.set?.({ [SESSION_KEY]: entries.slice(-MAX_SESSION_VERDICTS) })?.catch?.(() => {});
+    } catch {
+      // session storage unavailable
+    }
+  }
+
+  function scheduleSessionSave() {
+    if (sessionSaveTimer || !chrome.storage.session?.set) return;
+    sessionSaveTimer = setTimeout(saveSessionVerdicts, SESSION_SAVE_MS);
+  }
+
+  function clearSessionVerdicts() {
+    clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = null;
+    try {
+      chrome.storage.session?.remove?.(SESSION_KEY)?.catch?.(() => {});
+    } catch {
+      // session storage unavailable
+    }
   }
 
   function recordFeedback(verdict, desc) {
@@ -145,7 +221,7 @@
     return `u:${handle}:${snippet}`;
   }
 
-  function setCachedVerdict(key, entry) {
+  function setCachedVerdict(key, entry, { persist = true } = {}) {
     if (!key) return;
     if (verdictCache.has(key)) {
       verdictCache.delete(key);
@@ -154,12 +230,18 @@
       if (oldest !== undefined) verdictCache.delete(oldest);
     }
     verdictCache.set(key, entry);
+    if (persist && entry.source === "ai") scheduleSessionSave();
   }
 
   function purgeCacheBy(predicate) {
+    let purged = false;
     for (const [k, v] of verdictCache.entries()) {
-      if (predicate(v, k)) verdictCache.delete(k);
+      if (predicate(v, k)) {
+        verdictCache.delete(k);
+        purged = true;
+      }
     }
+    if (purged) scheduleSessionSave();
   }
 
   function countOnce(key, { localSaved = false } = {}) {
@@ -231,6 +313,14 @@
   }
 
   function getThemePalette() {
+    const now = Date.now();
+    if (paletteCache && now - paletteCachedAt < PALETTE_TTL_MS) return paletteCache;
+    paletteCache = computeThemePalette();
+    paletteCachedAt = now;
+    return paletteCache;
+  }
+
+  function computeThemePalette() {
     let dark = true;
     try {
       const bg = getComputedStyle(document.body || document.documentElement).backgroundColor;
@@ -315,7 +405,7 @@
 
   function extractXHandle(el) {
     const nameBlock = el.querySelector('[data-testid="User-Name"]') || el;
-    const textMatch = (nameBlock.innerText || "").match(/@([A-Za-z0-9_]{1,20})/);
+    const textMatch = getCleanText(nameBlock, 400).match(/@([A-Za-z0-9_]{1,20})/);
     if (textMatch) return textMatch[1].toLowerCase();
     for (const a of el.querySelectorAll('a[href^="/"]')) {
       const href = a.getAttribute("href") || "";
@@ -336,10 +426,23 @@
     return undefined;
   }
 
+  function getPrimaryColumn() {
+    if (!cachedPrimaryColumn || !cachedPrimaryColumn.isConnected) {
+      cachedPrimaryColumn = document.querySelector('[data-testid="primaryColumn"]');
+    }
+    return cachedPrimaryColumn;
+  }
+
+  function isNearViewport(el) {
+    const r = el.getBoundingClientRect();
+    const vh = window.innerHeight || 900;
+    return r.bottom >= -vh * 1.5 && r.top <= vh * 2.5;
+  }
+
   function isInMainFeed(el) {
     if (!el || !el.matches?.(X_SELECTOR)) return false;
     if (el.closest?.('[data-testid="sidebarColumn"], aside, [data-testid="UserCell"]')) return false;
-    const primary = document.querySelector('[data-testid="primaryColumn"]');
+    const primary = getPrimaryColumn();
     if (primary && !primary.contains(el)) return false;
     return true;
   }
@@ -365,10 +468,15 @@
     return true;
   }
 
+  // Display name = User-Name text before the "@handle" part (textContent-based, no layout reflow).
+  function extractAuthorName(el) {
+    const nameText = getCleanText(el.querySelector('[data-testid="User-Name"]'), 200);
+    return nameText.split(/\s*@[A-Za-z0-9_]{1,20}/)[0].trim().slice(0, 80);
+  }
+
   function describeX(el) {
     const handle = extractXHandle(el);
-    const nameEl = el.querySelector('[data-testid="User-Name"]');
-    const authorName = (nameEl?.innerText || "").split("\n")[0]?.trim().slice(0, 80) || undefined;
+    const authorName = extractAuthorName(el) || undefined;
     const tweetText = getCleanText(el.querySelector('[data-testid="tweetText"]'), 400);
     const fallbackText = !tweetText ? getCleanText(el, 320) : "";
     const cardText = getCleanText(el.querySelector('[data-testid="card.wrapper"]'), 180) || undefined;
@@ -378,7 +486,7 @@
     for (const a of el.querySelectorAll("a[href]")) {
       if (isOurs(a)) continue;
       const href = a.getAttribute("href") || "";
-      const txt = (a.innerText || "").trim();
+      const txt = (a.textContent || "").replace(/\s+/g, " ").trim();
       if (href.startsWith("http") && !/^https?:\/\/(x\.com|twitter\.com)\//i.test(href)) {
         const host = hostOf(href);
         const label = txt && txt.length <= 60 ? txt : host;
@@ -418,11 +526,12 @@
       }
     }
 
-    const nameEl = el.querySelector('[data-testid="User-Name"]');
-    const authorName = desc?.author_name || (nameEl?.innerText || "").split("\n")[0]?.trim().slice(0, 80) || "";
-    const tweetText = (el.querySelector('[data-testid="tweetText"]')?.innerText || "").replace(/\s+/g, " ").trim();
-    const cardText = (el.querySelector('[data-testid="card.wrapper"]')?.innerText || "").replace(/\s+/g, " ").trim();
-    const rawText = desc?.text || tweetText || desc?.card_text || cardText || "";
+    const authorName = desc?.author_name || extractAuthorName(el);
+    const rawText =
+      desc?.text ||
+      getCleanText(el.querySelector('[data-testid="tweetText"]'), 400) ||
+      desc?.card_text ||
+      getCleanText(el.querySelector('[data-testid="card.wrapper"]'), 180);
     const text = rawText.replace(/\s+/g, " ").trim().slice(0, 140);
 
     const images = [];
@@ -636,11 +745,22 @@
       .querySelectorAll(`[${OWN_ATTR}]:not([${REPORT_ATTR}]):not(#xclean-toast):not(#xclean-hover-preview)`)
       .forEach((bar) => {
         if (bar.closest?.(X_SELECTOR)) return;
+        // Only top-level bars can be orphans; buttons inside a bar also carry OWN_ATTR.
+        if (bar.parentElement?.closest?.(`[${OWN_ATTR}]`)) return;
         const next = bar.nextElementSibling;
         if (!next || !next.matches?.(X_SELECTOR)) {
           bar.remove();
         }
       });
+  }
+
+  function scheduleOrphanCleanup() {
+    if (orphanTimer) return;
+    orphanTimer = setTimeout(() => {
+      orphanTimer = null;
+      checkRouteChange();
+      cleanupOrphanBars();
+    }, ORPHAN_DEBOUNCE_MS);
   }
 
   function checkRouteChange() {
@@ -651,6 +771,8 @@
     countedKeys.clear();
     silentHideTimestamps.length = 0;
     burstPauseUntil = 0;
+    hasFlushedOnPage = false;
+    paletteCache = null;
     hideHoverPreview();
     cleanupOrphanBars();
     chrome.runtime.sendMessage({ type: "resetBadge" }).catch(() => {});
@@ -674,6 +796,7 @@
     pending.clear();
     clearTimeout(timer);
     timer = null;
+    mutationRoots.clear();
     hideHoverPreview();
     document.getElementById("xclean-hover-preview")?.remove();
     document.querySelectorAll(X_SELECTOR).forEach((el) => {
@@ -934,7 +1057,7 @@
       showToast(`@${handle} 화이트리스트 등록`);
     } else if (elForFeedback) {
       const key = getTweetKey(elForFeedback, describeX(elForFeedback));
-      if (key) verdictCache.delete(key);
+      if (key && verdictCache.delete(key)) scheduleSessionSave();
       clearXUi(elForFeedback);
       attachReportButton(elForFeedback);
       showToast("정상 트윗으로 학습 반영");
@@ -1304,6 +1427,7 @@
       }
 
       const desc = describeX(el);
+      descCache.set(el, desc);
       if (isVisible(el)) attachReportButton(el);
       const key = getTweetKey(el, desc);
       if (key && revealedKeys.has(key)) {
@@ -1315,6 +1439,11 @@
         const cached = verdictCache.get(key);
         verdictCache.delete(key);
         verdictCache.set(key, cached);
+        if (cached.fromSession) {
+          // First hit after a reload: count it for this page's badge (the API call was saved).
+          delete cached.fromSession;
+          if (cached.action === "ad") countOnce(key, { localSaved: true });
+        }
         if (cached.action === "ad") {
           actX(el, cached.p, desc, {
             reason: cached.reason,
@@ -1350,6 +1479,9 @@
         continue;
       }
 
+      // AI calls only for tweets near the viewport. Far ones stay un-judged and are
+      // picked up by a later scroll/mutation scan once they come close.
+      if (!isNearViewport(el)) continue;
       toJudge.push(el);
     }
     return toJudge;
@@ -1371,9 +1503,11 @@
     if (!els.length) return;
 
     busy = true;
+    hasFlushedOnPage = true;
     try {
       els.forEach((el) => judged.add(el));
-      const candidates = els.map(describeX);
+      const candidates = els.map((el) => descCache.get(el) || describeX(el));
+      els.forEach((el) => descCache.delete(el));
       const page = { host: location.hostname, title: (document.title || "").slice(0, 120) };
       const res = await chrome.runtime.sendMessage({ type: "judge", page, candidates });
       if (!settings.enabled) return;
@@ -1425,7 +1559,9 @@
 
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(flush, DEBOUNCE_MS);
+    // First batch on a page (or a big backlog) goes out fast; later trickles are coalesced.
+    const delay = !hasFlushedOnPage || pending.size >= 8 ? FAST_DEBOUNCE_MS : DEBOUNCE_MS;
+    timer = setTimeout(flush, delay);
   }
 
   function scan(root = document.body) {
@@ -1437,17 +1573,36 @@
 
   // ---------- wiring ----------
 
+  function hasQueuedAncestor(node) {
+    for (let p = node.parentElement; p; p = p.parentElement) if (mutationRoots.has(p)) return true;
+    return false;
+  }
+
+  function flushMutationRoots() {
+    mutationTimer = null;
+    if (!settings.enabled) {
+      mutationRoots.clear();
+      return;
+    }
+    checkRouteChange();
+    const roots = [...mutationRoots].filter((n) => n.isConnected && !hasQueuedAncestor(n));
+    mutationRoots.clear();
+    for (const n of roots) scan(n);
+  }
+
+  // X mutates the DOM constantly (counters, video scrubbers, tooltips), so added roots are
+  // coalesced and scanned at most once per MUTATION_DEBOUNCE_MS instead of per mutation.
   const observer = new MutationObserver((mutations) => {
     if (!settings.enabled) return;
-    checkRouteChange();
     let sawRemoval = false;
     for (const m of mutations) {
       if (m.type === "childList") {
         if (m.removedNodes.length) sawRemoval = true;
-        for (const n of m.addedNodes) if (n.nodeType === Node.ELEMENT_NODE && !isOurs(n)) scan(n);
+        for (const n of m.addedNodes) if (n.nodeType === Node.ELEMENT_NODE && !isOurs(n)) mutationRoots.add(n);
       }
     }
-    if (sawRemoval) cleanupOrphanBars();
+    if (mutationRoots.size && !mutationTimer) mutationTimer = setTimeout(flushMutationRoots, MUTATION_DEBOUNCE_MS);
+    if (sawRemoval) scheduleOrphanCleanup();
   });
 
   function start() {
@@ -1470,8 +1625,9 @@
     });
   }
 
-  Promise.all([chrome.storage.sync.get(DEFAULTS), loadXState()]).then(([s]) => {
+  Promise.all([chrome.storage.sync.get(DEFAULTS), loadXState(), readSessionVerdicts()]).then(([s, , sessionEntries]) => {
     Object.assign(settings, s);
+    hydrateSessionVerdicts(sessionEntries);
     if (document.readyState === "loading") addEventListener("DOMContentLoaded", start, { once: true });
     else start();
   });
@@ -1556,8 +1712,11 @@
       });
     } else if (msg?.type === "rescan") {
       verdictCache.clear();
+      clearSessionVerdicts();
       revealedKeys.clear();
       judged = new WeakSet();
+      descCache = new WeakMap();
+      hasFlushedOnPage = false;
       clearAllXCleanUi();
       if (settings.enabled) scan(document.body);
       sendResponse({ ok: true, pending: pending.size });

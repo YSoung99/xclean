@@ -16,6 +16,9 @@ const DEFAULTS = {
   animate: true,
 };
 
+// Let the content script read/write its session-scoped verdict cache (xcleanSessionVerdicts).
+chrome.storage.session?.setAccessLevel?.({ accessLevel: "TRUSTED_AND_UNTRUSTED_CONTEXTS" }).catch(() => {});
+
 async function getSettings() {
   return chrome.storage.sync.get(DEFAULTS);
 }

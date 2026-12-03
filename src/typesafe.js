@@ -54,16 +54,14 @@ export function resolveModelsUrl(baseUrl) {
 // far below that; the content script also batches with this cap.
 export const MAX_CANDIDATES_PER_REQUEST = 30;
 
+// Criteria and instructions repeat once per candidate (up to 30x per batch),
+// so they are kept terse to cut payload bytes and prompt tokens.
 const X_AD_CRITERIA = {
   true:
-    "An advertisement, promoted tweet, or commercial/promotional/spam account on X (Twitter): " +
-    "posts marked Ad / Promoted / 광고 / 프로모션; affiliate or referral link spam (e.g. Coupang Partners coupa.ng, AliExpress, Amazon affiliate, discount codes); " +
-    "crypto/stock/forex/gambling/betting/adult/Telegram/KakaoTalk open-chat solicitation; " +
-    "brand/store/service marketing accounts pushing products, apps, courses, or paid promotions; " +
-    "or spam/bot replies steering users to external commercial links.",
-  false:
-    "Organic, non-promotional X (Twitter) content: personal thoughts, daily life, news reporting, memes, fan art, " +
-    "tech/coding/design discussions, honest reviews without affiliate/commercial solicitation, or normal replies and conversations.",
+    "X ad/promo: Ad/Promoted/광고/프로모션 label; affiliate/referral/coupon links (coupa.ng, AliExpress, Amazon); " +
+    "crypto/stock/forex/gambling/adult/Telegram/Kakao solicitation; brands/stores pushing products, apps, courses; " +
+    "spam replies with commercial links.",
+  false: "Organic: personal life, news, memes, fan art, tech talk, honest non-affiliate reviews, replies.",
 };
 
 /**
@@ -80,15 +78,15 @@ export function buildRequest({ page, candidates, feedback = [], model = DEFAULT_
   }
   const hasFeedback = Array.isArray(feedback) && feedback.length > 0;
   const feedbackHint = hasFeedback
-    ? " Pay close attention to `user_feedback_examples`: items with verdict=\"ad\" are accounts/posts this user explicitly reported as ads (even if subtle), and verdict=\"not_ad\" are false positives to avoid flagging."
+    ? " Heed user_feedback_examples: ad=user-reported ads (even subtle); not_ad=false positives."
     : "";
   const questions = {};
   candidates.forEach((_, i) => {
     questions[`ad_${i}`] = {
       type: "noul",
       instructions:
-        `Is the X (Twitter) post or account in \`candidates[${i}]\` an advertisement, promoted post, affiliate/referral spam, or a commercial promotional account? ` +
-        "Judge it by its author name, handle, tweet/bio text, promoted label, links, and card content." +
+        `Is candidates[${i}] an ad, promo, affiliate spam, or commercial account? ` +
+        "Check name, handle, text, label, links, card." +
         feedbackHint,
       criteria: X_AD_CRITERIA,
     };
@@ -111,33 +109,82 @@ export function parseResponse(body, count) {
 }
 
 const RETRYABLE = new Set([429, 529, 500, 502, 503, 504]);
+export const FETCH_TIMEOUT_MS = 15000;
+const MAX_TIMEOUT_ATTEMPTS = 2;
 
-async function postWithRetry({ url, apiKey, payload, fetchImpl, attempts = 4 }) {
+function isTimeoutError(err) {
+  return err?.name === "TimeoutError" || err?.name === "AbortError";
+}
+
+function timeoutMessage(timeoutMs) {
+  return `Gateway request timed out after ${timeoutMs / 1000}s`;
+}
+
+/** fetch() that aborts after timeoutMs so a stalled gateway can never hang a batch forever. */
+export async function fetchWithTimeout(fetchImpl, url, init = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  let fallbackTimer = null;
+  let signal;
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    signal = AbortSignal.timeout(timeoutMs);
+  } else {
+    const controller = new AbortController();
+    fallbackTimer = setTimeout(() => controller.abort(), timeoutMs);
+    signal = controller.signal;
+  }
+  try {
+    return await fetchImpl(url, { ...init, signal });
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      const timeoutErr = new Error(timeoutMessage(timeoutMs));
+      timeoutErr.name = "TimeoutError";
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(fallbackTimer);
+  }
+}
+
+async function postWithRetry({ url, apiKey, payload, fetchImpl, attempts = 4, timeoutMs = FETCH_TIMEOUT_MS }) {
   let lastError;
+  let timeouts = 0;
   for (let attempt = 0; attempt < attempts; attempt++) {
     let res;
     try {
-      res = await fetchImpl(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
+      res = await fetchWithTimeout(
+        fetchImpl,
+        url,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
         },
-        body: JSON.stringify(payload),
-      });
+        timeoutMs,
+      );
+      if (res.ok) return await res.json();
     } catch (err) {
-      lastError = err;
-      await sleep(backoffMs(attempt));
+      if (isTimeoutError(err)) {
+        lastError = new Error(timeoutMessage(timeoutMs));
+        // A stalled gateway gets one retry at most, then the batch fails cleanly.
+        if (++timeouts >= MAX_TIMEOUT_ATTEMPTS) break;
+      } else {
+        lastError = err;
+      }
+      if (attempt < attempts - 1) await sleep(backoffMs(attempt));
       continue;
     }
-    if (res.ok) return res.json();
 
     const text = await res.text().catch(() => "");
     lastError = new Error(`TypeSafe API ${res.status}: ${text.slice(0, 300)}`);
     if (!RETRYABLE.has(res.status)) throw lastError;
 
-    const retryAfter = Number(res.headers.get("retry-after"));
-    await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoffMs(attempt));
+    if (attempt < attempts - 1) {
+      const retryAfter = Number(res.headers.get("retry-after"));
+      await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoffMs(attempt));
+    }
   }
   throw lastError;
 }
@@ -173,7 +220,7 @@ export async function judgeCandidates({
 /** GET /v1/models – handles both TypeSafe ({ models }) and OpenAI-style ({ data }) gateways. */
 export async function listModels({ apiKey, baseUrl = DEFAULT_BASE_URL, fetchImpl = globalThis.fetch }) {
   if (!apiKey) throw new Error("No API key set.");
-  const res = await fetchImpl(resolveModelsUrl(baseUrl), {
+  const res = await fetchWithTimeout(fetchImpl, resolveModelsUrl(baseUrl), {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
   if (!res.ok) throw new Error(`Gateway API ${res.status}: ${(await res.text()).slice(0, 200)}`);
