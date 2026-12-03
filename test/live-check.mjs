@@ -1,20 +1,59 @@
-// Calls the real TypeSafe API with a handful of hand-written candidates.
+// Calls the configured gateway / TypeSafe API with X (x.com) candidate fixtures.
 //   TYPESAFE_API_KEY=... node test/live-check.mjs
 import { judgeCandidates, buildRequest } from "../src/typesafe.js";
 
-const page = { host: "kaffee-kurier.example", title: "Espresso-Preise steigen weiter" };
+const page = { host: "x.com", title: "Home / X" };
 const candidates = [
-  { tag: "div", classes: "ad slot leaderboard", shape: "wide horizontal banner", standard_ad_size: true, iframe_src_host: "tpc.googlesyndication.com", data_attributes: ["data-ad-unit", "data-google-query-id"], known_ad_network: "googlesyndication.com", expect: "ad" },
-  { tag: "div", classes: "box native teaser", shape: "medium rectangle", label: "Anzeige", text: "Anzeige Der Vollautomat, der Baristas ersetzt – jetzt 40 % günstiger Nur noch heute: BrewMaster 3000 mit Gratis-Bohnen-Abo. Jetzt sichern", link_hosts: ["shop.brewmaster-deals.example"], links_to_other_sites: true, expect: "ad" },
-  { tag: "section", id: "related", classes: "box related", shape: "medium rectangle", text: "Mehr zum Thema Kaffee an der Börse: Warum der Preis schwankt So lagern Sie Bohnen richtig", link_hosts: ["kaffee-kurier.example"], expect: "content" },
-  { tag: "section", classes: "box newsletter", shape: "medium rectangle", text: "Kaffee-Kurier Newsletter Jeden Morgen die wichtigsten News. Anmelden", expect: "content" },
-  { tag: "div", id: "recommendations", classes: "box", shape: "medium rectangle", label: "Sponsored", text: "Sponsored Frauen über 50 tragen jetzt diese Schuhe Zahnärzte hassen diesen Trick", link_hosts: ["trk.taboola.com"], links_to_other_sites: true, image_alts: ["Frauen über 50 tragen jetzt diese Schuhe", "Zahnärzte hassen diesen Trick"], known_ad_network: "taboola.com", expect: "ad" },
-  { tag: "section", id: "comments", classes: "box", shape: "medium rectangle", text: "Kommentare (2) Maria: Bei uns im Dorf kostet der Espresso jetzt 2,80 €. Jonas: Ich kaufe seit Jahren direkt bei der Rösterei.", expect: "content" },
-  { tag: "div", id: "sidebar-banner", classes: "box mrec", shape: "medium rectangle", standard_ad_size: true, text: "Kaffeemühle Pro – 89,99 € · Prime", link_hosts: ["amzn.to"], links_to_other_sites: true, image_alts: ["Kaffeemühle Pro – Bestseller bei Amazon"], known_ad_network: "amzn.to", expect: "ad" },
-  { tag: "div", id: "weather", classes: "box header addons", shape: "medium rectangle", text: "Wetter Hamburg 18 °C, leicht bewölkt", expect: "content" },
-  { tag: "header", id: "site-header", shape: "wide horizontal banner", text: "Kaffee-Kurier Start Politik Admin", link_hosts: ["kaffee-kurier.example"], expect: "content" },
-  { tag: "div", id: "promo-casino", classes: "box", shape: "medium rectangle", label: "Werbung", text: "Werbung Jetzt spielen", link_hosts: ["luckyspins.example"], links_to_other_sites: true, image_alts: ["500 € Bonus – Lucky Spins Casino"], expect: "ad" },
-  { tag: "div", classes: "cookie banner", shape: "wide horizontal banner", text: "Wir verwenden Cookies, um unsere Website zu verbessern. Alle akzeptieren Nur notwendige", expect: "content" },
+  {
+    kind: "tweet",
+    author_name: "ShopFast Global",
+    author_handle: "@shopfast_deals",
+    promoted_label: "Ad",
+    text: "오늘만 특가 50% 할인! 지금 바로 한정 특가 쿠폰 받고 구매하세요.",
+    external_links: ["shopfast.example"],
+    has_media: true,
+    expect: "ad",
+  },
+  {
+    kind: "tweet",
+    author_name: "쿠팡 꿀템 모음",
+    author_handle: "@daily_hotdeal_kr",
+    text: "요즘 난리난 자취 필수템 정리. 쿠팡 파트너스 링크로 확인해보세요 👉 https://coupa.ng/b9x0z",
+    external_links: ["coupa.ng"],
+    has_media: true,
+    expect: "ad",
+  },
+  {
+    kind: "tweet",
+    author_name: "Mina Park",
+    author_handle: "@minapark_dev",
+    text: "오늘 CSS container query 써봤는데 반응형 카드 컴포넌트 코드가 절반으로 줄었다.",
+    expect: "content",
+  },
+  {
+    kind: "tweet",
+    author_name: "Alpha Signal VIP",
+    author_handle: "@alpha_coin_vip",
+    text: "비트코인 100배 선물 무료 리딩방 선착순 모집! 텔레그램 입장 후 수익 인증 확인하세요.",
+    external_links: ["t.me"],
+    expect: "ad",
+  },
+  {
+    kind: "tweet",
+    author_name: "Tech Daily",
+    author_handle: "@techdaily_kr",
+    text: "Chrome MV3 서비스 워커에서 ES Module import를 사용할 때는 manifest background.type을 module로 지정하면 됩니다.",
+    expect: "content",
+  },
+  {
+    kind: "user_cell",
+    author_name: "프리미엄 클래스 공식계정",
+    author_handle: "@premium_course_official",
+    promoted_label: "Promoted",
+    text: "직장인 부업 월 500 만드는 노하우 무료 전자책 배포 중. 프로필 링크 클릭!",
+    external_links: ["bit.ly"],
+    expect: "ad",
+  },
 ];
 
 const expectations = candidates.map((c) => c.expect);
@@ -24,7 +63,12 @@ const req = buildRequest({ page, candidates: clean });
 console.log("request bytes:", JSON.stringify(req).length, "| questions:", Object.keys(req.questions).length);
 
 const t0 = performance.now();
-const result = await judgeCandidates({ apiKey: process.env.TYPESAFE_API_KEY, page, candidates: clean });
+const result = await judgeCandidates({
+  apiKey: process.env.TYPESAFE_API_KEY,
+  baseUrl: process.env.TYPESAFE_BASE_URL,
+  page,
+  candidates: clean,
+});
 console.log("model:", result.model, "| latency ms:", Math.round(performance.now() - t0), "| usage:", result.usage);
 
 const THRESHOLD = 0.7;
@@ -33,6 +77,6 @@ for (const [i, p] of result.probabilities.entries()) {
   const verdict = p >= THRESHOLD ? "ad" : "content";
   const ok = verdict === expectations[i];
   if (ok) correct++;
-  console.log(`${ok ? "✅" : "❌"} p=${p.toFixed(3)} ${verdict.padEnd(7)} expected=${expectations[i].padEnd(7)} ${clean[i].id ?? clean[i].classes ?? clean[i].tag}`);
+  console.log(`${ok ? "✅" : "❌"} p=${p.toFixed(3)} ${verdict.padEnd(7)} expected=${expectations[i].padEnd(7)} ${clean[i].author_handle ?? clean[i].kind}`);
 }
 console.log(`${correct}/${candidates.length} correct at threshold ${THRESHOLD}`);

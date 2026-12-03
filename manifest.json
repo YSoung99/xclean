@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "X Ad Account Blocker (Jev)",
+  "name": "XClean — AI Ad Filter for X",
+  "short_name": "XClean",
   "version": "0.2.0",
-  "description": "Detects and hides or flags ad/promotional accounts on X (x.com) in real time using Jev via an LLM Gateway.",
+  "description": "Clean your X (x.com) timeline from ads, affiliate spam, and promotional accounts in real time with AI.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://*/*",
@@ -28,7 +29,7 @@
   ],
   "action": {
     "default_popup": "src/popup.html",
-    "default_title": "X Ad Account Blocker (Jev)",
+    "default_title": "XClean",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

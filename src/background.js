@@ -22,7 +22,8 @@ const badgeCounts = new Map(); // tabId -> ads removed on the current page
 async function setBadge(tabId, count) {
   const text = count > 0 ? String(count) : "";
   try {
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#e11d48" });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#1d9bf0" });
+    await chrome.action.setBadgeTextColor?.({ tabId, color: "#ffffff" });
     await chrome.action.setBadgeText({ tabId, text });
   } catch {
     // tab may be gone

@@ -1,87 +1,172 @@
 <!doctype html>
-<html lang="en">
+<html lang="ko">
 <head>
   <meta charset="utf-8" />
-  <title>X Ad Account Blocker</title>
+  <meta name="color-scheme" content="dark" />
+  <title>XClean</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <header>
-    <h1>🧹 X Ad Account Blocker</h1>
-    <label class="switch" title="On / off">
-      <input type="checkbox" id="enabled" />
-      <span></span>
+  <header class="header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 128 128" width="22" height="22" fill="none">
+          <defs>
+            <linearGradient id="hdr-bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#1b2028" />
+              <stop offset="100%" stop-color="#07080a" />
+            </linearGradient>
+          </defs>
+          <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#hdr-bg)" />
+          <rect x="2" y="2" width="124" height="124" rx="26" stroke="#2f3336" stroke-width="4" />
+          <path d="M31 46L79 94M79 46L31 94" stroke="#eff3f4" stroke-width="15" stroke-linecap="round" />
+          <path d="M96 14Q96 32 114 32Q96 32 96 50Q96 32 78 32Q96 32 96 14Z" fill="#1d9bf0" />
+        </svg>
+      </span>
+      <h1 class="brand-name">XClean</h1>
+      <span class="badge-pill">Jev</span>
+      <span class="status-dot" id="statusDot" title="상태"></span>
+    </div>
+    <label class="switch" title="XClean 켜기 / 끄기">
+      <input type="checkbox" id="enabled" aria-label="XClean 활성화" />
+      <span class="switch-track"></span>
     </label>
   </header>
 
-  <section class="stats">
-    <div><strong id="statPage">0</strong><span>on this page</span></div>
-    <div><strong id="statTotal">0</strong><span>total</span></div>
-  </section>
+  <main class="stack">
+    <section class="stats-grid" aria-label="차단 통계">
+      <div class="card stat-card">
+        <span class="stat-label">이 페이지 차단</span>
+        <strong class="stat-value" id="statPage">0</strong>
+      </div>
+      <div class="card stat-card">
+        <span class="stat-label">누적 차단</span>
+        <strong class="stat-value stat-value--blue" id="statTotal">0</strong>
+      </div>
+    </section>
 
-  <section>
-    <label for="provider">Gateway</label>
-    <div class="row">
-      <select id="provider">
-        <option value="llmgateway">LLM Gateway (llmgateway.io)</option>
-        <option value="vercel">Vercel AI Gateway</option>
-        <option value="pydantic">Pydantic AI Gateway</option>
-        <option value="typesafe">TypeSafe Direct</option>
-        <option value="custom">Custom Gateway</option>
-      </select>
-    </div>
-  </section>
+    <section class="card feedback-strip" id="feedbackBar" aria-label="AI 학습 현황">
+      <span class="fb-item"><i class="dot dot--red"></i>광고 학습 <strong id="statAdFb">0</strong></span>
+      <span class="fb-sep">·</span>
+      <span class="fb-item"><i class="dot dot--green"></i>정상 <strong id="statOkFb">0</strong></span>
+      <span class="fb-sep">·</span>
+      <span class="fb-item"><i class="dot dot--blue"></i>차단 계정 <strong id="statBlockedAccounts">0</strong></span>
+    </section>
 
-  <section>
-    <label for="baseUrl">Gateway Base URL</label>
-    <div class="row">
-      <input type="url" id="baseUrl" placeholder="https://api.llmgateway.io" autocomplete="off" spellcheck="false" />
-    </div>
-  </section>
+    <section class="card settings-card">
+      <div class="field-row">
+        <span class="field-label">표시 방식</span>
+        <div class="segmented" role="radiogroup" aria-label="표시 방식">
+          <button type="button" class="seg-btn is-active" data-mode="remove" aria-pressed="true">숨김</button>
+          <button type="button" class="seg-btn" data-mode="highlight" aria-pressed="false">표시만</button>
+        </div>
+      </div>
 
-  <section>
-    <label for="model">Model</label>
-    <div class="row">
-      <input type="text" id="model" placeholder="jev-latest" autocomplete="off" spellcheck="false" />
-    </div>
-  </section>
+      <div class="divider"></div>
 
-  <section>
-    <label for="apiKey">API key (bring your own)</label>
-    <div class="row">
-      <input type="password" id="apiKey" placeholder="Your gateway API key" autocomplete="off" spellcheck="false" />
-      <button id="testKey" title="Test the connection">Test</button>
-    </div>
-    <p class="hint" id="keyStatus"></p>
-  </section>
+      <div class="threshold-block">
+        <div class="field-row">
+          <label class="field-label" for="threshold">감지 임계값</label>
+          <span class="threshold-pill">P(ad) ≥ <span id="thresholdValue">0.70</span></span>
+        </div>
+        <input type="range" id="threshold" min="0.3" max="0.95" step="0.05" value="0.7" />
+        <div class="range-ticks" aria-hidden="true">
+          <span>엄격 0.30</span>
+          <span class="tick-mid">균형 0.70</span>
+          <span>보수적 0.95</span>
+        </div>
+      </div>
 
-  <section>
-    <label for="threshold">Threshold: P(ad) ≥ <span id="thresholdValue">0.70</span></label>
-    <input type="range" id="threshold" min="0.3" max="0.95" step="0.05" />
-  </section>
+      <div class="divider"></div>
 
-  <section class="row">
-    <label>
-      Mode
-      <select id="mode">
-        <option value="remove">Hide / Remove (차단·숨김)</option>
-        <option value="highlight">Highlight / Badge only (표시만)</option>
-      </select>
-    </label>
-  </section>
+      <label class="toggle-row" for="toast">
+        <span class="field-label">토스트 알림</span>
+        <span class="switch switch--sm">
+          <input type="checkbox" id="toast" />
+          <span class="switch-track"></span>
+        </span>
+      </label>
+    </section>
 
-  <section class="row">
-    <label class="check" title="Small toast in the corner after each batch"><input type="checkbox" id="toast" /> Toast</label>
-  </section>
+    <details class="card gateway-card" id="gatewayDetails">
+      <summary class="gateway-summary">
+        <div class="summary-left">
+          <span class="summary-title">게이트웨이 &amp; API</span>
+          <span class="gateway-pill">
+            <i class="dot" id="gatewayDot"></i>
+            <span id="gatewaySummary">LLM Gateway · jev-latest</span>
+          </span>
+        </div>
+        <svg class="chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+          <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </summary>
 
-  <section class="row">
-    <button id="rescan">Rescan X</button>
-    <button id="resetFeedback" title="Clear saved feedback and account cache">Reset feedback</button>
-  </section>
-  <p class="hint" id="feedbackStat"></p>
-  <p class="hint" id="pageError"></p>
+      <div class="gateway-body">
+        <div class="input-group">
+          <label class="input-label" for="provider">Gateway</label>
+          <div class="select-wrap">
+            <select id="provider">
+              <option value="llmgateway">LLM Gateway (llmgateway.io)</option>
+              <option value="vercel">Vercel AI Gateway</option>
+              <option value="pydantic">Pydantic AI Gateway</option>
+              <option value="typesafe">TypeSafe Direct</option>
+              <option value="custom">Custom Gateway</option>
+            </select>
+          </div>
+        </div>
 
-  <p class="hint">Active only on x.com / twitter.com. Your key is stored locally and sent only to your configured gateway.</p>
+        <div class="input-group">
+          <label class="input-label" for="baseUrl">Base URL</label>
+          <input type="url" id="baseUrl" placeholder="https://api.llmgateway.io" autocomplete="off" spellcheck="false" />
+        </div>
+
+        <div class="input-group">
+          <label class="input-label" for="model">Model</label>
+          <input type="text" id="model" placeholder="jev-latest" autocomplete="off" spellcheck="false" />
+        </div>
+
+        <div class="input-group">
+          <label class="input-label" for="apiKey">API Key</label>
+          <div class="key-row">
+            <div class="key-input-wrap">
+              <input type="password" id="apiKey" placeholder="Your gateway API key" autocomplete="off" spellcheck="false" />
+              <button type="button" class="icon-btn" id="toggleKeyVisibility" title="API 키 보기/숨기기" aria-label="API 키 표시 전환" aria-pressed="false">
+                <svg class="eye-open" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true">
+                  <path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10Z" stroke="currentColor" stroke-width="1.5" />
+                  <circle cx="10" cy="10" r="2.3" stroke="currentColor" stroke-width="1.5" />
+                </svg>
+                <svg class="eye-closed" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true" hidden>
+                  <path d="M3 3l14 14M8.5 8.6a2.3 2.3 0 0 0 2.9 2.9M6.2 6.3C3.9 7.6 2 10 2 10s3 5.5 8 5.5c1.5 0 2.8-.4 3.9-1M11.6 4.7c3.6.7 6.4 5.3 6.4 5.3s-.9 1.6-2.5 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+            <button type="button" class="btn-test" id="testKey" title="게이트웨이 연결 테스트">Test</button>
+          </div>
+          <p class="hint" id="keyStatus"></p>
+        </div>
+      </div>
+    </details>
+
+    <section class="actions-row">
+      <button type="button" class="btn btn-primary" id="rescan">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v2.75h-2.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>다시 스캔</span>
+      </button>
+      <button type="button" class="btn btn-ghost" id="resetFeedback" title="저장된 피드백과 차단/무시 계정 캐시를 초기화합니다">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+          <path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.67M2.5 2.5v2.75h2.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>학습 초기화</span>
+      </button>
+    </section>
+
+    <p class="banner" id="pageError" hidden></p>
+  </main>
+
+  <footer class="footnote">x.com · twitter.com 전용 · 키는 로컬에만 저장됩니다</footer>
 
   <script type="module" src="popup.js"></script>
 </body>
