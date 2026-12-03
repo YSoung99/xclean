@@ -64,6 +64,7 @@
   const pending = new Set();
   const verdictCache = new Map(); // tweetKey -> { action: "ad"|"uncertain"|"ok", p, reason?, source, handle }
   const countedKeys = new Set();
+  const revealedKeys = new Set();
 
   let timer = null;
   let busy = false;
@@ -570,7 +571,23 @@
     el.querySelectorAll(`[${REPORT_ATTR}]`).forEach((n) => n.remove());
   }
 
+  function cancelHideAnimation(el) {
+    if (!el) return;
+    if (typeof el._xcleanCancelHide === "function") {
+      el._xcleanCancelHide();
+      delete el._xcleanCancelHide;
+    }
+    el.getAnimations?.().forEach((a) => {
+      try {
+        a.cancel();
+      } catch {
+        // ignore
+      }
+    });
+  }
+
   function clearXUi(el) {
+    cancelHideAnimation(el);
     hideHoverPreview();
     el.style.outline = "";
     el.style.outlineOffset = "";
@@ -579,6 +596,9 @@
     el.style.overflow = "";
     el.style.maxHeight = "";
     el.style.transformOrigin = "";
+    el.style.transform = "";
+    el.style.opacity = "";
+    el.style.backgroundColor = "";
     el.querySelectorAll(`[${OWN_ATTR}]:not([${REPORT_ATTR}])`).forEach((n) => n.remove());
     const prev = el.previousElementSibling;
     if (prev?.hasAttribute?.(OWN_ATTR)) prev.remove();
@@ -598,15 +618,41 @@
   }
 
   function animateHideX(el, bar, instant = false) {
+    cancelHideAnimation(el);
+    let cancelled = false;
+    let failSafe = null;
+    let pulse = null;
+    let shrink = null;
+
+    el._xcleanCancelHide = () => {
+      cancelled = true;
+      clearTimeout(failSafe);
+      try {
+        pulse?.cancel();
+      } catch {
+        // ignore
+      }
+      try {
+        shrink?.cancel();
+      } catch {
+        // ignore
+      }
+    };
+
     const finish = () => {
-      if (!el.isConnected) return;
+      if (cancelled || !el.isConnected) return;
+      clearTimeout(failSafe);
+      el.style.display = "none";
+      cancelHideAnimation(el);
       el.style.outline = "";
       el.style.outlineOffset = "";
       el.style.boxShadow = "";
       el.style.overflow = "";
       el.style.maxHeight = "";
       el.style.transformOrigin = "";
-      el.style.display = "none";
+      el.style.transform = "";
+      el.style.opacity = "";
+      el.style.backgroundColor = "";
       if (!bar.isConnected && el.parentElement) {
         el.parentElement.insertBefore(bar, el);
         if (!instant && typeof bar.animate === "function") {
@@ -626,13 +672,13 @@
       return;
     }
 
-    const failSafe = setTimeout(finish, 1800);
+    failSafe = setTimeout(finish, 1800);
     const startHeight = el.getBoundingClientRect().height || 180;
     el.style.outline = "2px solid #f4212e";
     el.style.outlineOffset = "-2px";
     el.style.transformOrigin = "center center";
 
-    const pulse = el.animate(
+    pulse = el.animate(
       [
         { boxShadow: "0 0 0 0 rgba(244,33,46,.6)", outlineColor: "#f4212e", backgroundColor: "rgba(244,33,46,.07)" },
         { boxShadow: "0 0 0 10px rgba(244,33,46,0)", outlineColor: "#ff6b78", backgroundColor: "rgba(244,33,46,.14)" },
@@ -643,9 +689,9 @@
     pulse.finished
       .catch(() => {})
       .then(() => {
-        if (!el.isConnected) return;
+        if (cancelled || !el.isConnected) return;
         el.style.overflow = "hidden";
-        const shrink = el.animate(
+        shrink = el.animate(
           [
             { maxHeight: `${startHeight}px`, transform: "scale(1)", opacity: 1 },
             { maxHeight: `${startHeight}px`, transform: "scale(1.015)", opacity: 0.9, offset: 0.2 },
@@ -656,7 +702,6 @@
         return shrink.finished.catch(() => {});
       })
       .then(() => {
-        clearTimeout(failSafe);
         finish();
       });
   }
@@ -760,6 +805,7 @@
           const nodeDesc = describeX(node);
           const preview = extractPreviewMeta(node, nodeDesc);
           const key = getTweetKey(node, nodeDesc);
+          if (key) revealedKeys.delete(key);
           setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle, preview });
           if (node === el) countOnce(key, { localSaved: false });
           else if (key) countedKeys.add(key);
@@ -770,6 +816,7 @@
       judged.add(el);
       const preview = extractPreviewMeta(el, desc);
       const key = getTweetKey(el, desc);
+      if (key) revealedKeys.delete(key);
       setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle: "", preview });
       countOnce(key, { localSaved: false });
       actX(el, p, desc, { forceHide, accountBlocked: true, reason, source: "local", preview });
@@ -790,6 +837,7 @@
         const nodeDesc = describeX(node);
         const preview = extractPreviewMeta(node, nodeDesc);
         const key = getTweetKey(node, nodeDesc);
+        if (key) revealedKeys.delete(key);
         setCachedVerdict(key, { action: "ad", p, reason, source: "local", handle, preview });
         if (key) countedKeys.add(key);
         actX(node, p, nodeDesc, { forceHide: true, accountBlocked: true, reason, source: "local", preview });
@@ -938,9 +986,11 @@
         gap: "7px",
       });
 
+      const revealKey = getTweetKey(el, desc);
       const revealOriginal = () => {
-        hideHoverPreview();
-        el.style.display = "";
+        if (revealKey) revealedKeys.add(revealKey);
+        judged.add(el);
+        clearXUi(el);
         bar.remove();
       };
 
@@ -1161,8 +1211,9 @@
         judged.add(el);
         const info = xFlagged[handle];
         const desc = describeX(el);
-        const preview = extractPreviewMeta(el, desc);
         const key = getTweetKey(el, desc);
+        if (key && revealedKeys.has(key)) continue;
+        const preview = extractPreviewMeta(el, desc);
         const isNew = countOnce(key, { localSaved: true });
         actX(el, info.p ?? 1.0, desc, {
           forceHide: Boolean(info.forceHide),
@@ -1177,6 +1228,10 @@
 
       const desc = describeX(el);
       const key = getTweetKey(el, desc);
+      if (key && revealedKeys.has(key)) {
+        judged.add(el);
+        continue;
+      }
       if (key && verdictCache.has(key)) {
         judged.add(el);
         const cached = verdictCache.get(key);
@@ -1414,6 +1469,7 @@
       });
     } else if (msg?.type === "rescan") {
       verdictCache.clear();
+      revealedKeys.clear();
       judged = new WeakSet();
       clearAllXCleanUi();
       if (settings.enabled) scan(document.body);
