@@ -1,7 +1,17 @@
-// MV3 service worker: holds the API key, talks to TypeSafe, keeps the badge.
-import { judgeCandidates, listModels } from "./typesafe.js";
+// MV3 service worker: holds the gateway config & API key, calls Jev, keeps the badge.
+import { DEFAULT_BASE_URL, DEFAULT_MODEL, judgeCandidates, testConnection } from "./typesafe.js";
 
-const DEFAULTS = { apiKey: "", enabled: true, threshold: 0.7, mode: "remove", toast: true, animate: true };
+const DEFAULTS = {
+  provider: "llmgateway",
+  baseUrl: DEFAULT_BASE_URL,
+  model: DEFAULT_MODEL,
+  apiKey: "",
+  enabled: true,
+  threshold: 0.7,
+  mode: "remove",
+  toast: true,
+  animate: true,
+};
 
 async function getSettings() {
   return chrome.storage.sync.get(DEFAULTS);
@@ -34,9 +44,17 @@ async function addToTotal(n) {
 
 const handlers = {
   async judge(msg) {
-    const { apiKey } = await getSettings();
+    const { apiKey, baseUrl, model } = await getSettings();
+    const { xFeedbackExamples = [] } = await chrome.storage.local.get({ xFeedbackExamples: [] });
     const t0 = performance.now();
-    const result = await judgeCandidates({ apiKey, page: msg.page, candidates: msg.candidates });
+    const result = await judgeCandidates({
+      apiKey,
+      baseUrl,
+      model,
+      page: msg.page,
+      candidates: msg.candidates,
+      feedback: xFeedbackExamples,
+    });
     return { ...result, latencyMs: Math.round(performance.now() - t0) };
   },
 
@@ -52,9 +70,10 @@ const handlers = {
   },
 
   async testKey() {
-    const { apiKey } = await getSettings();
-    const models = await listModels({ apiKey });
-    return { models: models.map((m) => m.name) };
+    const { apiKey, baseUrl, model } = await getSettings();
+    const t0 = performance.now();
+    const result = await testConnection({ apiKey, baseUrl, model });
+    return { model: result.model, latencyMs: Math.round(performance.now() - t0) };
   },
 };
 

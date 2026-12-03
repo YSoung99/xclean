@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>TypeSafe Fun AdBlocker</title>
+  <title>X Ad Account Blocker</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
   <header>
-    <h1>🧹 TypeSafe Fun AdBlocker</h1>
+    <h1>🧹 X Ad Account Blocker</h1>
     <label class="switch" title="On / off">
       <input type="checkbox" id="enabled" />
       <span></span>
@@ -20,9 +20,36 @@
   </section>
 
   <section>
-    <label for="apiKey">TypeSafe API key (bring your own)</label>
+    <label for="provider">Gateway</label>
     <div class="row">
-      <input type="password" id="apiKey" placeholder="apikey_…" autocomplete="off" spellcheck="false" />
+      <select id="provider">
+        <option value="llmgateway">LLM Gateway (llmgateway.io)</option>
+        <option value="vercel">Vercel AI Gateway</option>
+        <option value="pydantic">Pydantic AI Gateway</option>
+        <option value="typesafe">TypeSafe Direct</option>
+        <option value="custom">Custom Gateway</option>
+      </select>
+    </div>
+  </section>
+
+  <section>
+    <label for="baseUrl">Gateway Base URL</label>
+    <div class="row">
+      <input type="url" id="baseUrl" placeholder="https://api.llmgateway.io" autocomplete="off" spellcheck="false" />
+    </div>
+  </section>
+
+  <section>
+    <label for="model">Model</label>
+    <div class="row">
+      <input type="text" id="model" placeholder="jev-latest" autocomplete="off" spellcheck="false" />
+    </div>
+  </section>
+
+  <section>
+    <label for="apiKey">API key (bring your own)</label>
+    <div class="row">
+      <input type="password" id="apiKey" placeholder="Your gateway API key" autocomplete="off" spellcheck="false" />
       <button id="testKey" title="Test the connection">Test</button>
     </div>
     <p class="hint" id="keyStatus"></p>
@@ -37,24 +64,25 @@
     <label>
       Mode
       <select id="mode">
-        <option value="remove">Remove</option>
-        <option value="highlight">Highlight only</option>
+        <option value="remove">Hide / Remove (차단·숨김)</option>
+        <option value="highlight">Highlight / Badge only (표시만)</option>
       </select>
     </label>
   </section>
 
   <section class="row">
-    <label class="check" title="Pulse a red outline, then shrink and pop the ad away. Off = remove instantly."><input type="checkbox" id="animate" /> Pop animation</label>
     <label class="check" title="Small toast in the corner after each batch"><input type="checkbox" id="toast" /> Toast</label>
   </section>
 
   <section class="row">
-    <button id="rescan">Rescan page</button>
-    <span class="hint" id="pageError"></span>
+    <button id="rescan">Rescan X</button>
+    <button id="resetFeedback" title="Clear saved feedback and account cache">Reset feedback</button>
   </section>
+  <p class="hint" id="feedbackStat"></p>
+  <p class="hint" id="pageError"></p>
 
-  <p class="hint">Fun project, not a real ad blocker. Your key is stored in your browser and only sent to api.typesafe.ai.</p>
+  <p class="hint">Active only on x.com / twitter.com. Your key is stored locally and sent only to your configured gateway.</p>
 
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

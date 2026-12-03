@@ -6,7 +6,7 @@ section { margin-top: 10px; }
 label { display: block; font-weight: 600; margin-bottom: 4px; }
 .row { display: flex; gap: 8px; align-items: center; }
 .row label { margin: 0; }
-input[type="password"], select { flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: Field; color: FieldText; }
+input[type="password"], input[type="url"], input[type="text"], select { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: Field; color: FieldText; }
 input[type="range"] { width: 100%; }
 button { padding: 6px 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: ButtonFace; color: ButtonText; cursor: pointer; }
 button:hover { filter: brightness(1.08); }

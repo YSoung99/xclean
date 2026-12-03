@@ -1,17 +1,26 @@
 {
   "manifest_version": 3,
-  "name": "TypeSafe Fun AdBlocker",
-  "version": "0.1.0",
-  "description": "Fun project: detects ads in real time with TypeSafe AI (Jev) and removes their DOM elements. Bring your own API key.",
+  "name": "X Ad Account Blocker (Jev)",
+  "version": "0.2.0",
+  "description": "Detects and hides or flags ad/promotional accounts on X (x.com) in real time using Jev via an LLM Gateway.",
   "permissions": ["storage"],
-  "host_permissions": ["https://api.typesafe.ai/*"],
+  "host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
   "background": {
     "service_worker": "src/background.js",
     "type": "module"
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
+      "matches": [
+        "https://x.com/*",
+        "https://*.x.com/*",
+        "https://twitter.com/*",
+        "https://*.twitter.com/*"
+      ],
       "js": ["src/content.js"],
       "run_at": "document_idle",
       "all_frames": false
@@ -19,7 +28,7 @@
   ],
   "action": {
     "default_popup": "src/popup.html",
-    "default_title": "TypeSafe Fun AdBlocker",
+    "default_title": "X Ad Account Blocker (Jev)",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
